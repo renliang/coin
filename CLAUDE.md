@@ -8,7 +8,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Run — subcommand style (requires proxy for Binance API access from China)
 .venv/bin/python main.py scan                      # divergence mode (default)
 .venv/bin/python main.py scan --mode accumulation   # accumulation mode
-.venv/bin/python main.py scan --mode breakout       # breakout mode
 .venv/bin/python main.py backtest --days 180        # backtest with 180d history
 .venv/bin/python main.py track                      # show tracked symbols
 .venv/bin/python main.py history ZIL/USDT           # single symbol history
@@ -47,7 +46,7 @@ cd web && npm run dev                              # frontend dev server (Vite, 
 
 ## Architecture
 
-Binance crypto scanner with 3 scan modes + backtest, running as a CLI tool.
+Binance crypto scanner with 2 scan modes (accumulation, divergence) + backtest, running as a CLI tool.
 
 **Data pipeline (all modes):**
 ```

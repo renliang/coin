@@ -10,16 +10,13 @@ from scanner.detector import detect_pattern
 from scanner.scorer import score_result
 
 
-RETURN_PERIODS = [3, 7, 14, 30]
+RETURN_PERIODS = [1, 2, 3, 5, 7, 14, 30]
 
 # 模式标识
 MODE_ACCUMULATION = "accumulation"
 MODE_DIVERGENCE = "divergence"
-MODE_BREAKOUT = "breakout"
-MODE_SMC = "smc"
-MODE_TREND = "trend"
 
-VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE, MODE_BREAKOUT, MODE_SMC, MODE_TREND)
+VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE)
 
 
 @dataclass
@@ -252,175 +249,6 @@ def _run_divergence_backtest(
     )
 
 
-# ─── 模式 3: breakout ───────────────────────────────────────────────────
-
-def _run_breakout_backtest(
-    klines: dict[str, pd.DataFrame], config: dict,
-) -> list[BacktestHit]:
-    """天量回踩二攻回测。"""
-    from scanner.breakout import detect_breakout
-
-    breakout_cfg = config.get("breakout", {}) if isinstance(config.get("breakout"), dict) else {}
-    spike_mult = breakout_cfg.get("spike_multiplier", 5.0)
-    shrink_thr = breakout_cfg.get("shrink_threshold", 0.3)
-    reattack_mult = breakout_cfg.get("reattack_multiplier", 2.0)
-    max_pullback = breakout_cfg.get("max_pullback_days", 10)
-    freshness = breakout_cfg.get("freshness_days", 3)
-
-    def detect(slice_df: pd.DataFrame):
-        result = detect_breakout(
-            slice_df,
-            spike_multiplier=spike_mult,
-            shrink_threshold=shrink_thr,
-            reattack_multiplier=reattack_mult,
-            max_pullback_days=max_pullback,
-            freshness_days=freshness,
-        )
-        if not result.matched:
-            return None
-        return True, result.score, int(result.days_since_spike), {
-            "spike_volume_ratio": result.spike_volume_ratio,
-            "spike_date": result.spike_date,
-            "reattack_close": result.reattack_close,
-        }
-
-    # 去重: 一个突破信号约 10-25 天事件窗,取 15 天保险
-    return _sliding_backtest(
-        klines,
-        detect_fn=detect,
-        dedup_gap=15,
-        min_history=25,
-        mode_label=MODE_BREAKOUT,
-    )
-
-
-# ─── 模式 4: smc ────────────────────────────────────────────────────────
-
-def _run_smc_backtest(
-    klines: dict[str, pd.DataFrame], config: dict,
-) -> list[BacktestHit]:
-    """Smart Money Concepts 回测(只记录看多 bullish 结构)。"""
-    from scanner.smc import detect_smc
-
-    smc_cfg = config.get("smc", {}) if isinstance(config.get("smc"), dict) else {}
-    swing_length = smc_cfg.get("swing_length", 10)
-    freshness_candles = smc_cfg.get("freshness_candles", 10)
-    fvg_lookback = smc_cfg.get("fvg_lookback", 30)
-    ob_lookback = smc_cfg.get("ob_lookback", 30)
-    proximity_max = smc_cfg.get("proximity_max", 0.05)
-
-    def detect(slice_df: pd.DataFrame):
-        result = detect_smc(
-            slice_df,
-            swing_length=swing_length,
-            freshness_candles=freshness_candles,
-            fvg_lookback=fvg_lookback,
-            ob_lookback=ob_lookback,
-            proximity_max=proximity_max,
-        )
-        if not result.matched or result.direction != "bullish":
-            return None
-        return True, result.score, 0, {
-            "structure_type": result.structure_type,
-            "has_fvg": result.has_fvg,
-            "has_ob": result.has_ob,
-        }
-
-    return _sliding_backtest(
-        klines,
-        detect_fn=detect,
-        dedup_gap=freshness_candles,
-        min_history=swing_length * 2 + 5,
-        mode_label=MODE_SMC,
-    )
-
-
-# ─── 模式 5: trend(滑窗入场信号回测) ───────────────────────────────────
-
-def _run_trend_backtest_signals(
-    klines: dict[str, pd.DataFrame], config: dict,
-) -> list[BacktestHit]:
-    """趋势跟踪入场信号回测。
-
-    与其他模式不同: scan_trend_entries 需要传入完整 klines dict + BTC 大盘,
-    因此按时间步 t 切片所有 symbol 后整体调用,再按 symbol 去重。
-    评分用 breakout_strength 线性映射到 [0.5, 1.0]。
-    """
-    from scanner.trend_scanner import scan_trend_entries
-
-    trend_cfg = config.get("trend_follow", {}) if isinstance(config.get("trend_follow"), dict) else {}
-    entry_n = trend_cfg.get("entry_n", 30)
-    exit_n = trend_cfg.get("exit_n", 15)
-    trend_ema = trend_cfg.get("trend_ema", 200)
-    btc_trend_ema = trend_cfg.get("btc_trend_ema", 100)
-    atr_period = trend_cfg.get("atr_period", 14)
-    chandelier_mult = trend_cfg.get("chandelier_mult", 3.0)
-
-    btc_df = None
-    for sym in ("BTC/USDT", "BTCUSDT"):
-        if sym in klines:
-            btc_df = klines[sym]
-            break
-
-    if not klines:
-        return []
-
-    timeline = max(len(df) for df in klines.values())
-    min_required = max(entry_n, trend_ema, atr_period) + 1
-    if timeline < min_required + 1:
-        return []
-
-    last_hit: dict[str, int] = {}
-    all_hits: list[BacktestHit] = []
-
-    for t in range(min_required, timeline + 1):
-        sliced = {sym: df.iloc[:t] for sym, df in klines.items() if len(df) >= t}
-        btc_slice = btc_df.iloc[:t] if btc_df is not None and len(btc_df) >= t else None
-
-        signals = scan_trend_entries(
-            sliced,
-            btc_slice,
-            entry_n=entry_n,
-            exit_n=exit_n,
-            trend_ema=trend_ema,
-            btc_trend_ema=btc_trend_ema,
-            atr_period=atr_period,
-            chandelier_mult=chandelier_mult,
-        )
-
-        for sig in signals:
-            prev = last_hit.get(sig.symbol, -entry_n)
-            if t - prev < entry_n:
-                continue
-            last_hit[sig.symbol] = t
-
-            df = klines[sig.symbol]
-            n = len(df)
-            closes = df["close"].values.astype(float)
-            dates = df["timestamp"].values
-            returns = _compute_returns(closes, t - 1, n)
-            detect_date = str(pd.Timestamp(dates[t - 1]).date())
-            score = float(min(1.0, max(0.0, 0.5 + sig.breakout_strength * 10.0)))
-            all_hits.append(BacktestHit(
-                symbol=sig.symbol,
-                detect_date=detect_date,
-                window_days=entry_n,
-                drop_pct=0.0,
-                volume_ratio=0.0,
-                score=score,
-                returns=returns,
-                mode=MODE_TREND,
-                extras={
-                    "breakout_strength": float(sig.breakout_strength),
-                    "atr": float(sig.atr),
-                    "donchian_high": float(sig.donchian_high),
-                    "stop_chandelier": float(sig.initial_stop_chandelier),
-                    "stop_donchian": float(sig.initial_stop_donchian),
-                },
-            ))
-    return all_hits
-
-
 # ─── 顶层入口 ────────────────────────────────────────────────────────────
 
 def run_backtest(
@@ -439,12 +267,6 @@ def run_backtest(
         return _run_accumulation_backtest(klines, config, confirmation, confirmation_min_pass)
     if mode == MODE_DIVERGENCE:
         return _run_divergence_backtest(klines, config)
-    if mode == MODE_BREAKOUT:
-        return _run_breakout_backtest(klines, config)
-    if mode == MODE_SMC:
-        return _run_smc_backtest(klines, config)
-    if mode == MODE_TREND:
-        return _run_trend_backtest_signals(klines, config)
     raise ValueError(f"unknown backtest mode: {mode}; valid={VALID_MODES}")
 
 
@@ -558,7 +380,7 @@ def format_stats(stats: dict) -> str:
     lines.append("=== 整体统计 ===")
     lines.append("")
     table = []
-    for period in ["3d", "7d", "14d", "30d"]:
+    for period in [f"{p}d" for p in RETURN_PERIODS]:
         s = stats["overall"][period]
         table.append([
             period,
@@ -578,7 +400,7 @@ def format_stats(stats: dict) -> str:
         lines.append(f"=== {tier_label} ===")
         lines.append("")
         table = []
-        for period in ["3d", "7d", "14d", "30d"]:
+        for period in [f"{p}d" for p in RETURN_PERIODS]:
             s = stats["by_tier"][tier_key][period]
             table.append([
                 period,

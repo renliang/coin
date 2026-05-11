@@ -19,7 +19,6 @@ from scanner.scorer import score_result, score_result_detailed, rank_results
 from scanner.tracker import save_scan, get_tracked_symbols, get_history, get_closed_trades
 from scanner.signal import SignalConfig, TradeSignal, generate_signals, calculate_atr
 from scanner.confirmation import confirm_signal
-from scanner.breakout import detect_breakout
 from scanner.stats import (
     compute_stats,
     compute_stats_by_mode,
@@ -86,10 +85,6 @@ def load_config(
         max_stop_loss=sig.get("max_stop_loss", 0.05),
     )
     scanner_cfg = dict(raw.get("scanner", {}))
-    if "breakout" in raw:
-        scanner_cfg["breakout"] = raw["breakout"]
-    if "smc" in raw:
-        scanner_cfg["smc"] = raw["smc"]
     if "divergence" in raw:
         scanner_cfg["divergence"] = raw["divergence"]
 
@@ -412,12 +407,13 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     btc_ema = int(div_cfg.get("btc_ema", 50))
     btc_bullish = True
     if btc_filter:
-        from scanner.trend_follow import is_above_ema
         btc_df = klines.get("BTC/USDT") or klines.get("BTCUSDT")
         if btc_df is None or len(btc_df) < btc_ema:
             print(f"[divergence] btc_filter 开启但无 BTC 数据(或不足 {btc_ema} 天),退化为不过滤")
         else:
-            btc_bullish = is_above_ema(btc_df["close"], btc_ema)
+            btc_close = btc_df["close"].astype(float)
+            ema_val = float(btc_close.ewm(span=btc_ema, adjust=False).mean().iloc[-1])
+            btc_bullish = float(btc_close.iloc[-1]) > ema_val
             regime = "牛市(BTC>EMA)" if btc_bullish else "熊市(BTC<EMA)"
             print(f"[divergence] BTC 大盘 EMA({btc_ema}) 状态: {regime}")
 
@@ -621,638 +617,6 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     return signals
 
 
-def run_breakout(config: dict, signal_config: SignalConfig, top_n: int | None = None, symbols_override: list[str] | None = None):
-    breakout_cfg = config.get("breakout", {})
-    top_n = top_n or breakout_cfg.get("top_n", 20)
-    max_market_cap = config.get("max_market_cap", 100_000_000)
-
-    # breakout 可单独设置 min_score（否则沿用 signal.min_score 主阈值）
-    breakout_min_score = breakout_cfg.get("min_score")
-    if breakout_min_score is not None and breakout_min_score != signal_config.min_score:
-        signal_config = replace(signal_config, min_score=breakout_min_score)
-
-    # Step 1: 获取交易对列表
-    if symbols_override:
-        symbols = symbols_override
-        print(f"[1/4] 使用指定的 {len(symbols)} 个交易对")
-    else:
-        print("[1/4] 获取Binance U本位永续与现货交集列表...")
-        symbols = fetch_futures_symbols()
-        print(f"       共 {len(symbols)} 个合约交易对")
-
-    if not symbols:
-        print("没有找到交易对。")
-        return
-
-    # Step 2: 拉K线（30天）
-    print(f"[2/4] 从Binance拉取K线数据（{len(symbols)}个交易对，30天）...")
-    klines = fetch_klines_batch(symbols, days=30, delay=0.5)
-    print(f"       成功获取 {len(klines)} 个交易对的K线")
-
-    # Step 3: 天量回踩检测
-    print("[3/4] 天量回踩二攻检测中...")
-    matches = []
-    for symbol, df in klines.items():
-        result = detect_breakout(
-            df,
-            spike_multiplier=breakout_cfg.get("spike_multiplier", 5.0),
-            shrink_threshold=breakout_cfg.get("shrink_threshold", 0.3),
-            reattack_multiplier=breakout_cfg.get("reattack_multiplier", 2.0),
-            max_pullback_days=breakout_cfg.get("max_pullback_days", 10),
-            freshness_days=breakout_cfg.get("freshness_days", 3),
-        )
-        if not result.matched:
-            continue
-        atr = calculate_atr(df, period=signal_config.atr_period)
-        matches.append({
-            "symbol": symbol,
-            "price": result.reattack_close,
-            "drop_pct": 0,
-            "volume_ratio": 0,
-            "window_days": result.days_since_spike,
-            "score": result.score,
-            "signal_type": "天量回踩",
-            "mode": "breakout",
-            "spike_date": result.spike_date,
-            "spike_vol_ratio": result.spike_volume_ratio,
-            "pullback_low": result.pullback_low,
-            "spike_high": result.spike_high,
-            "atr": atr,
-            "score_breakdown": result.score_breakdown_dict(),
-        })
-
-    print(f"       命中 {len(matches)} 个")
-
-    if not matches:
-        print("\n未找到天量回踩二攻模式的币种。")
-        return
-
-    # Step 4: 市值过滤
-    skip_cap = config.get("skip_market_cap_filter", False)
-    if not symbols_override and not skip_cap:
-        base_symbols = [m["symbol"].split("/")[0] for m in matches]
-        print(f"[4/4] 查询 {len(base_symbols)} 个命中币种的市值...")
-        market_caps = fetch_market_caps(base_symbols, page_delay=config.get("page_delay", 30))
-        for m in matches:
-            base = m["symbol"].split("/")[0]
-            m["market_cap_m"] = market_caps.get(base, 0) / 1e6
-        before = len(matches)
-        matches = [m for m in matches if 0 < m["market_cap_m"] <= max_market_cap / 1e6]
-        print(f"       市值过滤: {before} -> {len(matches)} 个 (< ${max_market_cap / 1e6:.0f}M)")
-    else:
-        print("[4/4] 跳过市值过滤")
-        for m in matches:
-            m["market_cap_m"] = 0
-
-    if not matches:
-        print("\n过滤后没有符合条件的币种。")
-        return
-
-    ranked = rank_results(matches, top_n=top_n)
-
-    # 确认层过滤 + 加分
-    if signal_config.confirmation:
-        confirmed = []
-        filtered_names = []
-        for m in ranked:
-            result = confirm_signal(klines[m["symbol"]], "long", signal_config.confirmation_min_pass)
-            if result.passed:
-                m["base_score"] = m["score"]
-                m["confirm_bonus"] = result.bonus
-                m["score"] = round(m["base_score"] + result.bonus, 4)
-                confirmed.append(m)
-            else:
-                filtered_names.append(m["symbol"])
-        if filtered_names:
-            print(f"[确认] {len(ranked)} -> {len(confirmed)} 个 (过滤: {', '.join(filtered_names[:5])}{'...' if len(filtered_names) > 5 else ''})")
-        ranked = confirmed
-        ranked.sort(key=lambda x: x["score"], reverse=True)
-
-    if not ranked:
-        print("\n确认层过滤后没有剩余信号。")
-        return
-
-    # 信号过滤
-    signals = generate_signals(ranked, signal_config, klines_map=klines)
-    band_label = f"评分≥{signal_config.min_score}"
-    if signal_config.max_score is not None:
-        band_label += f" 且 <{signal_config.max_score}"
-    print(f"[信号] {band_label} 过滤: {len(ranked)} -> {len(signals)} 个")
-
-    if not signals:
-        print("\n没有达到信号门槛的币种。")
-        return
-
-    # 重算止损止盈（用天量回踩特有的位置）
-    for s in signals:
-        m = next(r for r in ranked if r["symbol"] == s.symbol)
-        s.stop_loss_price = round(m["pullback_low"] * 0.97, 6)
-        s.take_profit_price = round(m["spike_high"], 6)
-
-    # 保存到数据库（存信号，含覆写后的点位）
-    scan_id = save_scan(signals, mode="breakout")
-    print(f"\n[跟踪] 本次扫描ID: {scan_id}，已记录 {len(signals)} 个信号")
-
-    # 输出表格
-    table_data = []
-    for i, s in enumerate(signals, 1):
-        m = next(r for r in ranked if r["symbol"] == s.symbol)
-        entry_tag = " [SR]" if s.entry_method == "support_resistance" else " [SD]"
-        table_data.append([
-            i,
-            s.symbol,
-            s.signal_type,
-            f"{s.price:.4f}",
-            f"{s.score:.2f}",
-            f"{m.get('spike_date', '')}",
-            f"{m.get('spike_vol_ratio', 0):.0f}x",
-            f"{s.entry_price:.4f}" + entry_tag,
-            f"{s.stop_loss_price:.4f}",
-            f"{s.take_profit_price:.4f}",
-        ])
-
-    headers = ["排名", "币种", "类型", "价格", "评分", "天量日", "倍数", "入场", "止损", "止盈"]
-    print(f"\n找到 {len(signals)} 个交易信号:\n")
-    print(tabulate(table_data, headers=headers, tablefmt="simple"))
-
-    # 保存文件
-    os.makedirs("results", exist_ok=True)
-    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-    json_data = [
-        {
-            "symbol": s.symbol,
-            "signal_type": s.signal_type,
-            "price": s.price,
-            "score": s.score,
-            "spike_date": next(r for r in ranked if r["symbol"] == s.symbol).get("spike_date", ""),
-            "spike_vol_ratio": next(r for r in ranked if r["symbol"] == s.symbol).get("spike_vol_ratio", 0),
-            "entry_price": s.entry_price,
-            "stop_loss_price": s.stop_loss_price,
-            "take_profit_price": s.take_profit_price,
-        }
-        for s in signals
-    ]
-    json_path = f"results/breakout_{ts}.json"
-    with open(json_path, "w") as f:
-        json.dump(json_data, f, ensure_ascii=False, indent=2)
-    txt_path = f"results/breakout_{ts}.txt"
-    with open(txt_path, "w") as f:
-        f.write(f"扫描时间: {ts}\n")
-        f.write(f"模式: 天量回踩二攻\n")
-        f.write(f"找到 {len(signals)} 个交易信号:\n\n")
-        f.write(tabulate(table_data, headers=headers, tablefmt="simple"))
-        f.write("\n")
-    print(f"结果已保存到 {json_path} 和 {txt_path}")
-
-
-def run_trend(config: dict, top_n: int | None = None, symbols_override: list[str] | None = None,
-              paper: bool = False, live: bool = False):
-    """趋势跟踪扫描 — 产出 entry/pyramid/exit 三类信号, 按模式执行。
-
-    执行模式 (优先级: live > paper > 仅打印):
-      - live=True: 真实下单 + 写 DB + 挂保险 SL
-      - paper=True: 虚拟执行到 DB, 不下真单
-      - 默认 (都 False): 仅打印信号
-    """
-    from datetime import datetime
-    from scanner.trend_scanner import scan_trend_actions
-    from scanner.trend_position_store import get_open_positions, init_schema
-    from scanner.trend_follow import is_above_ema
-    from scanner.kline import fetch_klines
-    from tabulate import tabulate
-
-    trend_cfg = config.get("trend_follow", {}) if isinstance(config.get("trend_follow"), dict) else {}
-    entry_n = trend_cfg.get("entry_n", 30)
-    exit_n = trend_cfg.get("exit_n", 15)
-    trend_ema = trend_cfg.get("trend_ema", 200)
-    btc_trend_ema = trend_cfg.get("btc_trend_ema", 100)
-    atr_period = trend_cfg.get("atr_period", 14)
-    chandelier_mult = trend_cfg.get("chandelier_mult", 3.0)
-    pyramid_levels = trend_cfg.get("pyramid_levels", 3)
-    atr_pyramid_mult = trend_cfg.get("atr_pyramid_mult", 1.0)
-    max_positions = trend_cfg.get("max_positions", 10)
-    top_n = top_n or trend_cfg.get("top_n", 10)
-    days = max(trend_ema + 50, 260)
-
-    init_schema()
-    open_positions = get_open_positions()
-
-    # Step 1: 获取交易对
-    if symbols_override:
-        symbols = symbols_override
-        print(f"[1/5] 使用指定的 {len(symbols)} 个交易对")
-    else:
-        print(f"[1/5] 获取Binance U本位永续与现货交集列表...")
-        symbols = fetch_futures_symbols()
-        print(f"       共 {len(symbols)} 个合约交易对")
-
-    # 当前持仓的币也要拉数据 (即使不在 symbols 列表里)
-    held = {p.symbol for p in open_positions}
-    for sym in held:
-        if sym not in symbols:
-            symbols.append(sym)
-
-    if not symbols:
-        print("没有找到交易对。")
-        return None
-
-    # Step 2: 拉 K 线
-    print(f"[2/5] 拉取 K 线 ({len(symbols)} 币 × {days}d)...")
-    klines = fetch_klines_batch(symbols, days=days)
-    print(f"       成功获取 {len(klines)} 个交易对的K线")
-
-    # Step 3: BTC 大盘
-    print(f"[3/5] 拉取 BTC 大盘参考数据...")
-    btc = fetch_klines("BTC/USDT", days=days, use_futures=True)
-    if btc is None or len(btc) < btc_trend_ema:
-        print("BTC 数据不足，无法判定大盘趋势，放弃本轮扫描")
-        return None
-    btc_ok = is_above_ema(btc["close"], btc_trend_ema)
-
-    print(f"[4/5] 当前持仓 {len(open_positions)} 个 / 上限 {max_positions}")
-    if open_positions:
-        rows = []
-        for p in open_positions:
-            rows.append([p.symbol, p.levels, f"{p.avg_price:.6g}",
-                         f"{p.trailing_high:.6g}", p.opened_at])
-        print(tabulate(rows, headers=["币种", "层数", "均价", "持仓期高点", "开仓日"],
-                       tablefmt="simple"))
-
-    # Step 5: 扫 entries / pyramids / exits
-    print(f"[5/5] 扫描 entry/pyramid/exit 信号... (BTC {'✓' if btc_ok else '⛔ 大盘弱势'})")
-    result = scan_trend_actions(
-        klines, btc_df=btc, positions=open_positions,
-        entry_n=entry_n, exit_n=exit_n,
-        trend_ema=trend_ema, btc_trend_ema=btc_trend_ema,
-        atr_period=atr_period, chandelier_mult=chandelier_mult,
-        pyramid_levels=pyramid_levels, atr_pyramid_mult=atr_pyramid_mult,
-        max_positions=max_positions,
-    )
-
-    # ── 打印平仓信号 (最优先执行) ──
-    if result.exits:
-        print(f"\n🔴 平仓信号 ({len(result.exits)} 个)")
-        rows = [[a.symbol, f"{a.price:.6g}", a.reason,
-                 f"{a.trailing_high:.6g}", f"{a.stop_price:.6g}", f"{a.atr:.6g}"]
-                for a in result.exits]
-        print(tabulate(rows, headers=["币种", "平仓价", "原因", "持仓高点", "止损位", "ATR14"],
-                       tablefmt="simple"))
-
-    # ── 打印金字塔加仓信号 ──
-    if result.pyramid_adds:
-        print(f"\n🟡 金字塔加仓信号 ({len(result.pyramid_adds)} 个)")
-        rows = [[a.symbol, f"{a.price:.6g}", a.new_level, f"{a.atr:.6g}"]
-                for a in result.pyramid_adds]
-        print(tabulate(rows, headers=["币种", "加仓价", "加仓后层数", "ATR14"],
-                       tablefmt="simple"))
-
-    # ── 打印入场信号 ──
-    if result.entries:
-        print(f"\n🟢 新开仓信号 ({len(result.entries[:top_n])} / {len(result.entries)} 个)")
-        rows = []
-        for a in result.entries[:top_n]:
-            strength = (a.price / a.donchian_high - 1.0) * 100 if a.donchian_high > 0 else 0.0
-            rows.append([
-                a.symbol, f"{a.price:.6g}", f"{strength:+.1f}%",
-                f"{a.atr:.6g}", f"{a.donchian_high:.6g}",
-                f"{a.chandelier_stop:.6g}", f"{a.donchian_low:.6g}",
-            ])
-        print(tabulate(rows, headers=["币种", "入场价", "突破强度", "ATR14",
-                                      "破位高点", "Chand止损", "Donch止损"],
-                       tablefmt="simple"))
-
-    if not (result.exits or result.pyramid_adds or result.entries):
-        if not btc_ok:
-            print(f"\n⛔ 大盘过滤: BTC < EMA{btc_trend_ema} → 当日不入场不加仓（持仓正常）\n")
-        else:
-            print(f"\n   当日无信号。\n")
-
-    # ── Live 模式: 真实下单 + 同步 DB ──
-    if live:
-        from scanner.kline import get_authed_usdm
-        from scanner.trend_live import live_execute
-        import os
-
-        api_key = os.environ.get("BINANCE_API_KEY", "")
-        api_secret = os.environ.get("BINANCE_API_SECRET", "")
-        if not api_key or not api_secret:
-            print("\n⛔ LIVE 模式需要 BINANCE_API_KEY / BINANCE_API_SECRET 环境变量, 已跳过。\n")
-            return result
-
-        proxy = (config.get("proxy") or {}).get("https", "")
-        exchange = get_authed_usdm(api_key, api_secret, proxy)
-        today = datetime.utcnow().strftime("%Y-%m-%d")
-        notional = trend_cfg.get("notional_per_level", 20.0)
-        leverage = trend_cfg.get("leverage", 10)
-        sl_mult = trend_cfg.get("safety_sl_multiplier", 5.0)
-
-        print(f"\n💸 LIVE 执行 @ {today}  notional={notional}U/层  leverage={leverage}x  "
-              f"safety_sl={sl_mult}×ATR")
-        applied = live_execute(result, exchange, notional_per_level=notional,
-                               leverage=leverage, sl_multiplier=sl_mult, today=today)
-        # trailing_high 仍然基于日线 close 更新
-        from scanner.trend_paper import update_all_trailing_highs
-        n_updated = update_all_trailing_highs(klines)
-
-        print(f"   平仓 {len(applied['closed'])} | 加仓 {len(applied['added'])} | "
-              f"开仓 {len(applied['opened'])} | 错误 {len(applied['errors'])} | "
-              f"trailing_high 上调 {n_updated}")
-        for a in applied["closed"]:
-            print(f"   🔴 CLOSE {a['symbol']} @ {a['price']:.6g}  原因={a['reason']}  "
-                  f"层数={a['levels']}")
-        for a in applied["added"]:
-            print(f"   🟡 PYRAMID {a['symbol']} @ {a['price']:.6g}  amt={a['amount']:.6g}  "
-                  f"→ 层数={a['new_level']}  SL={a['sl_order_id']}")
-        for a in applied["opened"]:
-            print(f"   🟢 OPEN {a['symbol']} @ {a['price']:.6g}  amt={a['amount']:.6g}  "
-                  f"ATR={a['atr']:.6g}  SL={a['sl_order_id']}")
-        for e in applied["errors"]:
-            print(f"   ⚠️  {e['action'].upper()} {e['symbol']}: {e['error']}")
-        print(f"\n   LIVE mode: 真实订单已提交, DB 已同步。")
-
-    # ── Paper 模式: 应用动作 + 更新 trailing_high + 打印 NAV ──
-    elif paper:
-        from scanner.trend_paper import (
-            paper_execute, update_all_trailing_highs, compute_paper_nav,
-        )
-        today = datetime.utcnow().strftime("%Y-%m-%d")
-        level_capital = 1.0 / max_positions
-        applied = paper_execute(result, today=today, level_capital=level_capital)
-        n_updated = update_all_trailing_highs(klines)
-        nav_info = compute_paper_nav(klines)
-
-        print(f"\n📝 Paper 执行 @ {today}")
-        print(f"   平仓 {len(applied['closed'])} | 加仓 {len(applied['added'])} | "
-              f"开仓 {len(applied['opened'])} | trailing_high 上调 {n_updated}")
-        if applied["closed"]:
-            for a in applied["closed"]:
-                print(f"   🔴 CLOSE {a['symbol']} @ {a['price']:.6g}  "
-                      f"原因={a['reason']}  PnL={a['pnl_pct']*100:+.2f}%  层数={a['levels']}")
-        if applied["added"]:
-            for a in applied["added"]:
-                print(f"   🟡 PYRAMID {a['symbol']} @ {a['price']:.6g}  "
-                      f"→ 层数={a['new_level']}")
-        if applied["opened"]:
-            for a in applied["opened"]:
-                print(f"   🟢 OPEN {a['symbol']} @ {a['price']:.6g}  ATR={a['atr']:.6g}")
-
-        print(f"\n💰 Paper 组合 NAV: {nav_info['nav']:.4f}  "
-              f"(已实现 {nav_info['realized_contrib']*100:+.2f}% | "
-              f"未实现 {nav_info['unrealized_contrib']*100:+.2f}%)")
-        print(f"   持仓 {nav_info['n_open']} 个 / 已平仓 {nav_info['n_closed']} 笔")
-        print(f"\n   Paper mode: DB 已更新, 未下真单。")
-    else:
-        print(f"\n   仅打印信号，未下单 (加 --paper 或 --live 可执行)。")
-
-    print(f"   参数: entry_n={entry_n}, exit_n={exit_n}, trend_ema={trend_ema}, "
-          f"btc_trend_ema={btc_trend_ema}, chandelier={chandelier_mult}, "
-          f"pyramid={pyramid_levels}, atr_k={atr_pyramid_mult}, max_pos={max_positions}")
-    return result
-
-
-def run_smc(config: dict, signal_config: SignalConfig, top_n: int | None = None, symbols_override: list[str] | None = None):
-    from scanner.smc import detect_smc
-    smc_cfg = config.get("smc", {})
-    top_n = top_n or smc_cfg.get("top_n", 20)
-    max_market_cap = config.get("max_market_cap", 100_000_000)
-
-    # SMC 模式可单独设置 min_score（默认 0.3，因为 SMC 评分天然低于蓄力/背离模式）
-    smc_min_score = smc_cfg.get("min_score", 0.3)
-    if smc_min_score != signal_config.min_score:
-        signal_config = replace(signal_config, min_score=smc_min_score)
-
-    # Step 1: 获取交易对列表
-    if symbols_override:
-        symbols = symbols_override
-        print(f"[1/4] 使用指定的 {len(symbols)} 个交易对")
-    else:
-        print("[1/4] 获取Binance U本位永续与现货交集列表...")
-        symbols = fetch_futures_symbols()
-        print(f"       共 {len(symbols)} 个合约交易对")
-
-    if not symbols:
-        print("没有找到交易对。")
-        return
-
-    # Step 2: 拉K线（SMC 需要 90 天数据）
-    print(f"[2/4] 从Binance拉取K线数据（{len(symbols)}个交易对，90天）...")
-    klines = fetch_klines_batch(symbols, days=90, delay=0.5)
-    print(f"       成功获取 {len(klines)} 个交易对的K线")
-
-    # Step 3: SMC 检测
-    print("[3/4] Smart Money Concepts 检测中...")
-    matches = []
-    for symbol, df in klines.items():
-        result = detect_smc(
-            df,
-            swing_length=smc_cfg.get("swing_length", 10),
-            freshness_candles=smc_cfg.get("freshness_candles", 10),
-            fvg_lookback=smc_cfg.get("fvg_lookback", 30),
-            ob_lookback=smc_cfg.get("ob_lookback", 30),
-            proximity_max=smc_cfg.get("proximity_max", 0.05),
-        )
-        if not result.matched:
-            continue
-        price = float(df["close"].iloc[-1])
-        atr = calculate_atr(df, period=signal_config.atr_period)
-
-        # 用 OB/FVG 作为入场区域
-        entry_zone_top = 0.0
-        entry_zone_bottom = 0.0
-        if result.has_ob:
-            entry_zone_top = result.ob_top
-            entry_zone_bottom = result.ob_bottom
-        elif result.has_fvg:
-            entry_zone_top = result.fvg_top
-            entry_zone_bottom = result.fvg_bottom
-
-        matches.append({
-            "symbol": symbol,
-            "price": price,
-            "drop_pct": 0,
-            "volume_ratio": 0,
-            "window_days": 0,
-            "score": result.score,
-            "signal_type": result.signal_type,
-            "mode": "smc",
-            "atr": atr,
-            "direction": result.direction,
-            "structure_type": result.structure_type,
-            "structure_level": result.structure_level,
-            "has_fvg": result.has_fvg,
-            "fvg_top": result.fvg_top,
-            "fvg_bottom": result.fvg_bottom,
-            "has_ob": result.has_ob,
-            "ob_top": result.ob_top,
-            "ob_bottom": result.ob_bottom,
-            "entry_zone_top": entry_zone_top,
-            "entry_zone_bottom": entry_zone_bottom,
-            "score_breakdown": result.score_breakdown_dict(),
-        })
-
-    print(f"       命中 {len(matches)} 个")
-
-    if not matches:
-        print("\n未找到 SMC 结构变化的币种。")
-        return
-
-    # Step 4: 市值过滤
-    skip_cap = config.get("skip_market_cap_filter", False)
-    if not symbols_override and not skip_cap:
-        base_symbols = [m["symbol"].split("/")[0] for m in matches]
-        print(f"[4/4] 查询 {len(base_symbols)} 个命中币种的市值...")
-        market_caps = fetch_market_caps(base_symbols, page_delay=config.get("page_delay", 30))
-        for m in matches:
-            base = m["symbol"].split("/")[0]
-            m["market_cap_m"] = market_caps.get(base, 0) / 1e6
-        before = len(matches)
-        matches = [m for m in matches if 0 < m["market_cap_m"] <= max_market_cap / 1e6]
-        print(f"       市值过滤: {before} -> {len(matches)} 个 (< ${max_market_cap / 1e6:.0f}M)")
-    else:
-        print("[4/4] 跳过市值过滤")
-        for m in matches:
-            m["market_cap_m"] = 0
-
-    if not matches:
-        print("\n过滤后没有符合条件的币种。")
-        return
-
-    ranked = rank_results(matches, top_n=top_n)
-
-    # 确认层过滤 + 加分
-    if signal_config.confirmation:
-        confirmed = []
-        filtered_names = []
-        for m in ranked:
-            direction = "short" if m.get("direction") == "bearish" else "long"
-            result = confirm_signal(klines[m["symbol"]], direction, signal_config.confirmation_min_pass)
-            if result.passed:
-                m["base_score"] = m["score"]
-                m["confirm_bonus"] = result.bonus
-                m["score"] = round(m["base_score"] + result.bonus, 4)
-                confirmed.append(m)
-            else:
-                filtered_names.append(m["symbol"])
-        if filtered_names:
-            print(f"[确认] {len(ranked)} -> {len(confirmed)} 个 (过滤: {', '.join(filtered_names[:5])}{'...' if len(filtered_names) > 5 else ''})")
-        ranked = confirmed
-        ranked.sort(key=lambda x: x["score"], reverse=True)
-
-    if not ranked:
-        print("\n确认层过滤后没有剩余信号。")
-        return
-
-    # 信号过滤
-    signals = generate_signals(ranked, signal_config, klines_map=klines)
-    band_label = f"评分≥{signal_config.min_score}"
-    if signal_config.max_score is not None:
-        band_label += f" 且 <{signal_config.max_score}"
-    print(f"[信号] {band_label} 过滤: {len(ranked)} -> {len(signals)} 个")
-
-    if not signals:
-        print("\n没有达到信号门槛的币种。")
-        return
-
-    # 用 SMC 特有的 entry zone 优化止损止盈
-    for s in signals:
-        m = next(r for r in ranked if r["symbol"] == s.symbol)
-        is_bearish = m.get("direction") == "bearish"
-        struct_level = m.get("structure_level", 0)
-        ez_top = m.get("entry_zone_top", 0)
-        ez_bottom = m.get("entry_zone_bottom", 0)
-        if is_bearish:
-            # 看空：止损在结构突破位上方，止盈用 entry zone 下方
-            if struct_level > 0 and struct_level > s.entry_price:
-                s.stop_loss_price = round(struct_level * 1.01, 6)
-            if ez_bottom > 0 and ez_bottom < s.entry_price:
-                s.take_profit_price = round(ez_bottom * 0.99, 6)
-        else:
-            # 看多：止损在结构突破位下方，止盈用 ATR 或 entry zone 上方
-            if struct_level > 0 and struct_level < s.entry_price:
-                s.stop_loss_price = round(struct_level * 0.99, 6)
-            if ez_top > 0 and ez_top > s.entry_price:
-                s.take_profit_price = round(ez_top * 1.01, 6)
-
-    # 舆情评分加成
-    sentiment_config = config.get("_sentiment_config", {})
-    if sentiment_config.get("enabled"):
-        from sentiment.store import query_latest_signal
-        from sentiment.aggregator import compute_boost
-        from sentiment.models import SentimentSignal
-        from dataclasses import replace as dc_replace
-        boost_range = sentiment_config.get("boost_range", 0.2)
-        boosted = []
-        for sig in signals:
-            latest = query_latest_signal(sig.symbol)
-            if latest:
-                sent_sig = SentimentSignal(symbol=latest.symbol, score=latest.score,
-                    direction=latest.direction, confidence=latest.confidence)
-                boost = compute_boost(sent_sig, boost_range)
-                new_score = max(0.0, min(1.0, sig.score * (1 + boost)))
-                boosted.append(dc_replace(sig, score=new_score))
-            else:
-                boosted.append(sig)
-        signals = boosted
-
-    # 保存到数据库
-    scan_id = save_scan(signals, mode="smc")
-    print(f"\n[跟踪] 本次扫描ID: {scan_id}，已记录 {len(signals)} 个信号")
-
-    # 输出表格
-    table_data = []
-    for i, s in enumerate(signals, 1):
-        m = next(r for r in ranked if r["symbol"] == s.symbol)
-        entry_tag = " [SR]" if s.entry_method == "support_resistance" else " [SD]"
-        fvg_tag = "FVG" if m.get("has_fvg") else ""
-        ob_tag = "OB" if m.get("has_ob") else ""
-        zone_tags = "+".join(filter(None, [m.get("structure_type", ""), fvg_tag, ob_tag]))
-        table_data.append([
-            i,
-            s.symbol,
-            s.signal_type,
-            zone_tags,
-            f"{s.price:.4f}",
-            f"{s.score:.2f}",
-            f"{s.entry_price:.4f}" + entry_tag,
-            f"{s.stop_loss_price:.4f}",
-            f"{s.take_profit_price:.4f}",
-        ])
-
-    headers = ["排名", "币种", "方向", "信号组合", "价格", "评分", "入场", "止损", "止盈"]
-    print(f"\n找到 {len(signals)} 个 SMC 交易信号:\n")
-    print(tabulate(table_data, headers=headers, tablefmt="simple"))
-
-    # 保存文件
-    os.makedirs("results", exist_ok=True)
-    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-    json_data = [
-        {
-            "symbol": s.symbol,
-            "signal_type": s.signal_type,
-            "price": s.price,
-            "score": s.score,
-            "structure_type": next(r for r in ranked if r["symbol"] == s.symbol).get("structure_type", ""),
-            "has_fvg": next(r for r in ranked if r["symbol"] == s.symbol).get("has_fvg", False),
-            "has_ob": next(r for r in ranked if r["symbol"] == s.symbol).get("has_ob", False),
-            "entry_price": s.entry_price,
-            "stop_loss_price": s.stop_loss_price,
-            "take_profit_price": s.take_profit_price,
-        }
-        for s in signals
-    ]
-    json_path = f"results/smc_{ts}.json"
-    with open(json_path, "w") as f:
-        json.dump(json_data, f, ensure_ascii=False, indent=2)
-    txt_path = f"results/smc_{ts}.txt"
-    with open(txt_path, "w") as f:
-        f.write(f"扫描时间: {ts}\n")
-        f.write(f"模式: Smart Money Concepts\n")
-        f.write(f"找到 {len(signals)} 个交易信号:\n\n")
-        f.write(tabulate(table_data, headers=headers, tablefmt="simple"))
-        f.write("\n")
-    print(f"结果已保存到 {json_path} 和 {txt_path}")
-
-
 def show_tracking():
     """显示所有跟踪中的币种"""
     tracked = get_tracked_symbols()
@@ -1309,8 +673,7 @@ def run_backtest_cli(
     """运行回测：拉取历史K线，滑动窗口检测，统计收益。
 
     Args:
-        mode: accumulation | divergence | breakout | smc | trend
-              不同模式有不同的最少历史天数需求,trend 会自动追加 warmup。
+        mode: accumulation | divergence
     """
     from scanner.backtest import (
         run_backtest,
@@ -1330,13 +693,7 @@ def run_backtest_cli(
         print(f"未知模式: {mode}, 可选: {VALID_MODES}")
         return
 
-    # trend 需要 trend_ema(默认200)+ entry_n(默认30) 的预热,自动追加
     fetch_days = days
-    if mode == "trend":
-        trend_cfg = config.get("trend_follow", {}) if isinstance(config.get("trend_follow"), dict) else {}
-        warmup = max(trend_cfg.get("trend_ema", 200), trend_cfg.get("entry_n", 30)) + 20
-        fetch_days = days + warmup
-        print(f"[trend] 历史天数自动追加 {warmup} 天预热: {days} → {fetch_days}")
 
     # Step 1: 获取交易对列表
     if symbols_override:
@@ -1555,7 +912,7 @@ def run_serve(
     hour, minute = map(int, schedule_config.scan_time.split(":"))
 
     def _scan_all_modes() -> list:
-        """跑四模式扫描，返回 divergence signals 列表。下单在外层判断。"""
+        """跑双模式扫描，返回 divergence signals 列表。下单在外层判断。"""
         div_signals = []
         try:
             run(config, signal_config)
@@ -1565,45 +922,18 @@ def run_serve(
             div_signals = run_divergence(config, signal_config)
         except Exception as e:
             logger.error("divergence 扫描异常: %s", e)
-        try:
-            run_breakout(config, signal_config)
-        except Exception as e:
-            logger.error("breakout 扫描异常: %s", e)
-        try:
-            run_smc(config, signal_config)
-        except Exception as e:
-            logger.error("smc 扫描异常: %s", e)
         return div_signals or []
 
     def startup_scan():
         """容器启动立即跑：只刷数据，不下单（避免每次重启重复挂单）。"""
-        logger.info("=== 启动扫描开始（四模式 + trend 只读，仅刷数据不下单/不写 DB）===")
+        logger.info("=== 启动扫描开始（accumulation + divergence，仅刷数据不下单）===")
         _scan_all_modes()
-        # 趋势跟踪: 启动时 paper=False (只看信号, 不写持仓 DB, 避免重启破坏状态)
-        try:
-            run_trend(config, paper=False)
-        except Exception as e:
-            logger.error("trend 启动扫描异常: %s", e)
         logger.info("=== 启动扫描结束 ===")
 
     def daily_scan():
-        """每天 cron 触发：扫描 + 背离 top N 下单（N=max_positions）+ trend paper 执行。"""
-        logger.info("=== 定时扫描开始（四模式 + trend paper + 下单）===")
+        """每天 cron 触发：扫描 + 背离 top N 下单（N=max_positions）。"""
+        logger.info("=== 定时扫描开始（accumulation + divergence + 下单）===")
         div_signals = _scan_all_modes()
-
-        # 趋势跟踪: 根据 config.trend_follow.execute_live 决定 live vs paper
-        # 独立 try/except, 失败不影响 divergence 下单
-        try:
-            trend_cfg = config.get("trend_follow", {}) if isinstance(config.get("trend_follow"), dict) else {}
-            live_mode = bool(trend_cfg.get("execute_live", False))
-            if live_mode:
-                logger.info("[trend] 执行模式: LIVE (真实下单)")
-                run_trend(config, live=True)
-            else:
-                logger.info("[trend] 执行模式: PAPER (虚拟)")
-                run_trend(config, paper=True)
-        except Exception as e:
-            logger.error("trend 扫描/执行异常: %s", e)
 
         if div_signals and trading_config.enabled:
             top_n = trading_config.max_positions
@@ -2117,7 +1447,7 @@ def main():
     parser = argparse.ArgumentParser(description="币种形态筛选器（旧命令格式，建议使用子命令：coin scan / coin backtest / ...）")
     # default=None: 让 _build_legacy_argv 区分"用户未传 --mode"与"显式传了"。
     # scan 路径默认补 divergence,backtest 路径默认补 accumulation,保持各自旧行为。
-    parser.add_argument("--mode", choices=["accumulation", "divergence", "breakout", "smc", "trend"], default=None)
+    parser.add_argument("--mode", choices=["accumulation", "divergence"], default=None)
     parser.add_argument("--top", type=int)
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--symbols", nargs="+")
