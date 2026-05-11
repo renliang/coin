@@ -20,3 +20,4 @@ data/
 .env.prod
 .claude/
 .gstack/
+digests/

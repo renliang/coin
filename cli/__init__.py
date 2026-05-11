@@ -86,6 +86,14 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_sent.add_argument("--symbols", nargs="+", help="直接指定交易对")
 
+    # ── digest ────────────────────────────────────────────
+    p_digest = sub.add_parser("digest", help="生成每日 Markdown 晨报 (BTC regime + Top N 信号)")
+    p_digest.add_argument("--top", type=int, default=5, help="Top N 信号 (默认 5)")
+    p_digest.add_argument("--ema", type=int, default=50, help="BTC EMA 周期 (默认 50)")
+    p_digest.add_argument("--min-rr", type=float, default=1.5,
+                          help="过滤 R:R < N 的信号 (默认 1.5, 设 0 关闭)")
+    p_digest.add_argument("--quiet", action="store_true", help="不在终端打印正文")
+
     # ── portfolio ─────────────────────────────────────────
     p_port = sub.add_parser("portfolio", help="组合权重管理")
     p_port.add_argument(
@@ -181,6 +189,13 @@ def main(argv: list[str] | None = None) -> None:
             run_sentiment_status()
         else:
             run_sentiment_scan(sentiment_config, symbols_override=args.symbols)
+
+    elif args.command == "digest":
+        from cli.digest import run_digest_cli
+        run_digest_cli(
+            top_n=args.top, ema_period=args.ema,
+            min_rr=args.min_rr, print_body=not args.quiet,
+        )
 
     elif args.command == "portfolio":
         if args.action == "rebalance":

@@ -924,15 +924,25 @@ def run_serve(
             logger.error("divergence 扫描异常: %s", e)
         return div_signals or []
 
+    def _generate_digest_safe() -> None:
+        """扫描后生成晨报。失败不影响主流程。"""
+        try:
+            from cli.digest import write_digest
+            path = write_digest()
+            logger.info("[digest] 已生成: %s", path)
+        except Exception as e:
+            logger.error("digest 生成失败: %s", e)
+
     def startup_scan():
         """容器启动立即跑：只刷数据，不下单（避免每次重启重复挂单）。"""
         logger.info("=== 启动扫描开始（accumulation + divergence，仅刷数据不下单）===")
         _scan_all_modes()
+        _generate_digest_safe()
         logger.info("=== 启动扫描结束 ===")
 
     def daily_scan():
-        """每天 cron 触发：扫描 + 背离 top N 下单（N=max_positions）。"""
-        logger.info("=== 定时扫描开始（accumulation + divergence + 下单）===")
+        """每天 cron 触发：扫描 + 背离 top N 下单（N=max_positions） + 晨报。"""
+        logger.info("=== 定时扫描开始（accumulation + divergence + 下单 + 晨报）===")
         div_signals = _scan_all_modes()
 
         if div_signals and trading_config.enabled:
@@ -942,6 +952,8 @@ def run_serve(
             execute_trading_pipeline(top_signals, trading_config)
         elif not trading_config.enabled:
             logger.info("trading.enabled=false，仅扫描不下单")
+
+        _generate_digest_safe()
         logger.info("=== 定时扫描结束 ===")
 
     # 启动时立即跑一次（避免进程在 08:10 之后启动导致当天扫描被跳过，但不下单）
@@ -1437,7 +1449,7 @@ def main():
     import sys
 
     # 检测是否使用了新子命令格式
-    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio"}
+    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio", "digest"}
     if len(sys.argv) > 1 and sys.argv[1] in known_subcommands:
         from cli import main as cli_main
         cli_main(sys.argv[1:])
