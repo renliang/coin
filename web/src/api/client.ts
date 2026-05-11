@@ -142,6 +142,39 @@ export interface PerformanceData {
   cumulative_pnl: { date: string; cumulative_pnl: number }[];
 }
 
+export interface DigestSignal {
+  symbol: string;
+  price: number;
+  score: number;
+  entry_price: number;
+  stop_loss_price: number;
+  take_profit_price: number;
+  signal_type: string;
+  mode: string;
+  rr: number;
+}
+
+export interface DigestData {
+  date: string;
+  btc: {
+    price: number | null;
+    ema: number | null;
+    ema_period: number;
+    bullish: boolean | null;
+  };
+  signals: DigestSignal[];
+  scan_label: string;
+  is_today: boolean;
+  counts: {
+    raw: number;
+    valid_format: number;
+    after_rr_filter: number;
+  };
+  min_rr: number;
+  top_n: number;
+  markdown: string;
+}
+
 // ── API Functions ──
 
 export const fetchDashboard = () => get<DashboardData>("/dashboard");
@@ -203,3 +236,6 @@ export const fetchSignalOutcomes = (days = 30) =>
 
 export const fetchSignalTrend = (days = 7) =>
   get<{ data: { day: string; mode: string; cnt: number }[] }>("/signals/trend", { days: String(days) });
+
+export const fetchDigest = (params?: { top?: string; ema?: string; min_rr?: string }) =>
+  get<DigestData>("/digest", params);

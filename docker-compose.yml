@@ -10,6 +10,7 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./results:/app/results
+      - ./digests:/app/digests
       - ./config.yaml:/app/config.yaml:ro
     env_file:
       - .env.prod
@@ -29,6 +30,7 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./results:/app/results
+      - ./digests:/app/digests
       - ./config.yaml:/app/config.yaml:ro
     env_file:
       - .env.prod

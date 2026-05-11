@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
 import {
   LayoutDashboard,
+  FileText,
   Radio,
   Briefcase,
   TrendingUp,
@@ -10,6 +11,7 @@ import {
 
 const navItems = [
   { to: "/", icon: LayoutDashboard, label: "首页" },
+  { to: "/digest", icon: FileText, label: "晨报" },
   { to: "/signals", icon: Radio, label: "信号" },
   { to: "/positions", icon: Briefcase, label: "持仓" },
   { to: "/performance", icon: TrendingUp, label: "绩效" },

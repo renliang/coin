@@ -197,22 +197,54 @@ def _render(
     return "\n".join(parts)
 
 
+def build_digest(
+    top_n: int = 5,
+    ema_period: int = 50,
+    min_rr: float = 1.5,
+) -> dict:
+    """生成晨报结构化数据 + Markdown。
+
+    返回 {"date", "btc", "signals", "scan_label", "is_today", "counts",
+            "min_rr", "top_n", "markdown"}
+    供 API endpoint 和 write_digest 共享。
+    """
+    btc = _fetch_btc_regime(ema_period=ema_period)
+    signals, scan_label, is_today, counts = _load_signals(min_rr=min_rr)
+    md = _render(btc, signals, scan_label, is_today, top_n, min_rr, counts)
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    enriched_signals: list[dict] = []
+    for s in signals[:top_n]:
+        enriched_signals.append({
+            **s,
+            "rr": _signal_rr(s),
+        })
+
+    return {
+        "date": today,
+        "btc": btc,
+        "signals": enriched_signals,
+        "scan_label": scan_label,
+        "is_today": is_today,
+        "counts": counts,
+        "min_rr": min_rr,
+        "top_n": top_n,
+        "markdown": md,
+    }
+
+
 def write_digest(
     output_dir: str = "digests",
     top_n: int = 5,
     ema_period: int = 50,
     min_rr: float = 1.5,
 ) -> str:
-    """生成今日晨报, 返回文件路径。"""
-    btc = _fetch_btc_regime(ema_period=ema_period)
-    signals, scan_label, is_today, counts = _load_signals(min_rr=min_rr)
-    md = _render(btc, signals, scan_label, is_today, top_n, min_rr, counts)
-
+    """生成今日晨报到磁盘, 返回文件路径。"""
+    data = build_digest(top_n=top_n, ema_period=ema_period, min_rr=min_rr)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    today = datetime.now().strftime("%Y-%m-%d")
-    out_file = out_dir / f"{today}.md"
-    out_file.write_text(md, encoding="utf-8")
+    out_file = out_dir / f"{data['date']}.md"
+    out_file.write_text(data["markdown"], encoding="utf-8")
     return str(out_file)
 
 

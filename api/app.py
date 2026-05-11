@@ -36,10 +36,12 @@ def create_app() -> FastAPI:
     from api.routes.scanner import router as scanner_router
     from api.routes.sentiment import router as sentiment_router
     from api.routes.portfolio import router as portfolio_router
+    from api.routes.digest import router as digest_router
 
     app.include_router(scanner_router, prefix="/api")
     app.include_router(sentiment_router, prefix="/api")
     app.include_router(portfolio_router, prefix="/api")
+    app.include_router(digest_router, prefix="/api")
 
     # SPA static file serving at /app/
     if os.path.isdir(_SPA_DIR):
