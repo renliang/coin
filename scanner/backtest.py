@@ -107,13 +107,28 @@ def _run_accumulation_backtest(
     confirmation: bool = False,
     confirmation_min_pass: int = 3,
 ) -> list[BacktestHit]:
-    """底部蓄力形态回测(原始 run_backtest 逻辑)。"""
+    """底部蓄力形态回测。
+
+    可选 BTC 大盘过滤: 若 config.btc_filter=True, 信号当日要求
+    BTC close > EMA(btc_ema)。仅对 score >= btc_filter_min_score 的高分启用。
+    依据 365d 数据: accumulation 顺势形态, 牛市 3d 胜率 +8.4% / 中位 +3.99%。
+    """
     window_min = config.get("window_min_days", 7)
     window_max = config.get("window_max_days", 14)
     vol_ratio = config.get("volume_ratio", 0.5)
     drop_min = config.get("drop_min", 0.05)
     drop_max = config.get("drop_max", 0.15)
     max_daily = config.get("max_daily_change", 0.05)
+
+    btc_filter = bool(config.get("btc_filter", False))
+    btc_ema_period = int(config.get("btc_ema", 50))
+    btc_filter_min_score = float(config.get("btc_filter_min_score", 0.65))
+    btc_bullish_by_date: dict[str, bool] = {}
+    if btc_filter:
+        btc_bullish_by_date = _build_btc_bullish_map(klines, btc_ema_period)
+        if not btc_bullish_by_date:
+            print(f"[accumulation-bt] btc_filter 开启但无 BTC 数据 (或不足 {btc_ema_period} 天), 退化为不过滤")
+            btc_filter = False
 
     all_hits: list[BacktestHit] = []
     for symbol, df in klines.items():
@@ -147,8 +162,13 @@ def _run_accumulation_backtest(
                     last_hit_idx = -window_max
                     continue
                 score = score + conf.bonus
-            returns = _compute_returns(closes, i - 1, n)
             detect_date = str(pd.Timestamp(dates[i - 1]).date())
+            # 分级 BTC 过滤: 仅 score >= 阈值的高分要求 BTC 牛市
+            if btc_filter and score >= btc_filter_min_score:
+                if not btc_bullish_by_date.get(detect_date, False):
+                    last_hit_idx = -window_max
+                    continue
+            returns = _compute_returns(closes, i - 1, n)
             all_hits.append(BacktestHit(
                 symbol=symbol,
                 detect_date=detect_date,
@@ -203,6 +223,7 @@ def _run_divergence_backtest(
 
     可选 BTC 大盘过滤: 若 config.divergence.btc_filter=True,信号当日要求
     BTC close > EMA(btc_ema)。EMA 周期默认 50 (兼容 90 天 scan 窗口)。
+    btc_filter_min_score 控制分级: 仅对 score >= 阈值的信号要求 BTC 牛市。
     """
     from scanner.divergence import detect_divergence
 
@@ -213,6 +234,7 @@ def _run_divergence_backtest(
     min_price_diff = div_cfg.get("min_price_diff", 0.05)
     btc_filter = bool(div_cfg.get("btc_filter", False))
     btc_ema = int(div_cfg.get("btc_ema", 50))
+    btc_filter_min_score = float(div_cfg.get("btc_filter_min_score", 0.75))
 
     btc_bullish_by_date: dict[str, bool] = {}
     if btc_filter:
@@ -231,7 +253,7 @@ def _run_divergence_backtest(
         )
         if result.divergence_type != "bullish":
             return None
-        if btc_filter:
+        if btc_filter and result.score >= btc_filter_min_score:
             d = str(pd.Timestamp(slice_df["timestamp"].iloc[-1]).date())
             if not btc_bullish_by_date.get(d, False):
                 return None

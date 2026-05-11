@@ -1,10 +1,17 @@
 divergence:
-  # 校准:
+  # 校准历史:
   #   2026-05-06 180d: score 与未来收益相关系数仅 +0.08, [0.65, 0.75) 30d 均值 +4.6%。
   #   2026-05-11 365d 复核: ≥0.75 ≥0.80 都不再有 alpha (180d 是 17 样本噪声),
   #   整段 ≥0.65 期望接近 0。max_score 上限不再有理论支持, 已移除。
+  #
+  # BTC 大盘过滤 (2026-05-11 校准):
+  #   EMA50 是最佳周期 (≥0.75 牛市 vs 熊市: 3d 胜率 +9.5%, 7d 均值 +7%)。
+  #   仅对 ≥0.75 的高分启用过滤; 甜区 [0.65, 0.75) 不过滤 (3d 牛市反而 -2%)。
   min_score: 0.65
   top_n: 20
+  btc_filter: true
+  btc_ema: 50
+  btc_filter_min_score: 0.75
 listing_intel:
   dexscreener_delay: 0.35
   enabled: true
@@ -46,6 +53,10 @@ optimized:
 proxy:
   https: ""
 scanner:
+  # accumulation 蓄力模式配置
+  # BTC 大盘过滤 (2026-05-11 校准 365d 数据):
+  #   accumulation 是顺势形态, 牛市 3d 胜率 +8.4%, 中位 +3.99% (n=27)。
+  #   btc_filter_min_score=0.65 即对所有命中信号都启用过滤 (甜区也受益)。
   drop_max: 0.15
   drop_min: 0.05
   max_coins: 99999
@@ -59,6 +70,9 @@ scanner:
   volume_ratio: 0.5
   window_max_days: 14
   window_min_days: 7
+  btc_filter: true
+  btc_ema: 50
+  btc_filter_min_score: 0.65
 schedule:
   monitor_interval: 60
   scan_time: 08:03

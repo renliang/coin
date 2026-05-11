@@ -13,7 +13,7 @@ import yaml
 from tabulate import tabulate
 
 from scanner.coingecko import fetch_market_caps, set_proxy as set_coingecko_proxy
-from scanner.kline import fetch_klines_batch, fetch_futures_symbols, set_proxy as set_kline_proxy
+from scanner.kline import fetch_klines, fetch_klines_batch, fetch_futures_symbols, set_proxy as set_kline_proxy
 from scanner.detector import detect_pattern
 from scanner.scorer import score_result, score_result_detailed, rank_results
 from scanner.tracker import save_scan, get_tracked_symbols, get_history, get_closed_trades
@@ -154,6 +154,23 @@ def run(config: dict, signal_config: SignalConfig, top_n: int | None = None, sym
         print("没有找到交易对。")
         return
 
+    # 大盘过滤: 蓄力 [0.65, 0.75) 在 BTC > EMA(btc_ema) 时 3d 胜率 +8.4%, 7d +11.4%
+    # 依据 2026-05-11 365d 数据: accumulation 是顺势形态, 整段 ≥btc_filter_min_score 都启用
+    btc_filter = bool(config.get("btc_filter", False))
+    btc_ema = int(config.get("btc_ema", 50))
+    btc_filter_min_score = float(config.get("btc_filter_min_score", 0.65))
+    btc_bullish = True
+    if btc_filter:
+        btc_df_full = fetch_klines("BTC/USDT", days=max(btc_ema * 2, 120))
+        if btc_df_full is None or len(btc_df_full) < btc_ema:
+            print(f"[accumulation] btc_filter 开启但无 BTC 数据(或不足 {btc_ema} 天),退化为不过滤")
+        else:
+            btc_close = btc_df_full["close"].astype(float)
+            ema_val = float(btc_close.ewm(span=btc_ema, adjust=False).mean().iloc[-1])
+            btc_bullish = float(btc_close.iloc[-1]) > ema_val
+            regime = "牛市(BTC>EMA)" if btc_bullish else "熊市(BTC<EMA)"
+            print(f"[accumulation] BTC EMA({btc_ema}) 状态: {regime}, 过滤阈值 score≥{btc_filter_min_score}")
+
     # Step 2: 拉K线
     print(f"[2/4] 从Binance拉取K线数据（{len(symbols)}个交易对）...")
     klines = fetch_klines_batch(symbols, days=30, delay=0.5)
@@ -162,6 +179,7 @@ def run(config: dict, signal_config: SignalConfig, top_n: int | None = None, sym
     # Step 3: 形态检测 + 评分
     print("[3/4] 形态检测中...")
     matches = []
+    suppressed = 0
     for symbol, df in klines.items():
         detection = detect_pattern(
             df,
@@ -180,6 +198,10 @@ def run(config: dict, signal_config: SignalConfig, top_n: int | None = None, sym
             drop_max=config.get("drop_max", 0.15),
             max_daily_change=config.get("max_daily_change", 0.05),
         )
+        # 分级 BTC 过滤: 只对 score >= btc_filter_min_score 的高分要求 BTC 牛市
+        if btc_filter and not btc_bullish and breakdown.total >= btc_filter_min_score:
+            suppressed += 1
+            continue
         # 当日收盘价（K线最后一根）
         price = float(df["close"].iloc[-1])
         atr = calculate_atr(df, period=signal_config.atr_period)
@@ -196,6 +218,8 @@ def run(config: dict, signal_config: SignalConfig, top_n: int | None = None, sym
             "score_breakdown": breakdown.to_dict(),
         })
 
+    if suppressed:
+        print(f"       BTC 大盘过滤拦截 {suppressed} 个高分蓄力信号")
     print(f"       形态命中 {len(matches)} 个")
 
     if not matches:
@@ -403,8 +427,12 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
 
     # 大盘过滤: 若 div_cfg.btc_filter=True, 仅在 BTC > EMA(btc_ema) 时放行 bullish 信号。
     # 顶背离(bearish) 不受此过滤影响(我们没有 short side 校准数据)。
+    # btc_filter_min_score: 仅对 score >= 该阈值的高分启用 BTC 过滤
+    #   依据 2026-05-11 365d 数据: 甜区 [0.65, 0.75) 开过滤反而 3d 胜率 -2%, 高分 ≥0.75 开过滤
+    #   胜率 +9.5% / 7d 均值 +7%。默认 0.75 = 只过滤高分, 甜区放行。
     btc_filter = bool(div_cfg.get("btc_filter", False))
     btc_ema = int(div_cfg.get("btc_ema", 50))
+    btc_filter_min_score = float(div_cfg.get("btc_filter_min_score", 0.75))
     btc_bullish = True
     if btc_filter:
         btc_df = klines.get("BTC/USDT") or klines.get("BTCUSDT")
@@ -415,7 +443,7 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
             ema_val = float(btc_close.ewm(span=btc_ema, adjust=False).mean().iloc[-1])
             btc_bullish = float(btc_close.iloc[-1]) > ema_val
             regime = "牛市(BTC>EMA)" if btc_bullish else "熊市(BTC<EMA)"
-            print(f"[divergence] BTC 大盘 EMA({btc_ema}) 状态: {regime}")
+            print(f"[divergence] BTC EMA({btc_ema}) 状态: {regime}, 过滤阈值 score≥{btc_filter_min_score}")
 
     # Step 3: 背离检测
     print("[3/4] MACD背离检测中...")
@@ -426,7 +454,8 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
         if result.divergence_type == "none":
             continue
         is_bullish = result.divergence_type == "bullish"
-        if btc_filter and is_bullish and not btc_bullish:
+        # 分级 BTC 过滤: 只对高分信号 (score >= btc_filter_min_score) 要求 BTC 牛市
+        if btc_filter and is_bullish and not btc_bullish and result.score >= btc_filter_min_score:
             suppressed_bullish += 1
             continue
         price = float(df["close"].iloc[-1])
