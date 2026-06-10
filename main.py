@@ -435,7 +435,9 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     btc_filter_min_score = float(div_cfg.get("btc_filter_min_score", 0.75))
     btc_bullish = True
     if btc_filter:
-        btc_df = klines.get("BTC/USDT") or klines.get("BTCUSDT")
+        btc_df = klines.get("BTC/USDT")
+        if btc_df is None:
+            btc_df = klines.get("BTCUSDT")
         if btc_df is None or len(btc_df) < btc_ema:
             print(f"[divergence] btc_filter 开启但无 BTC 数据(或不足 {btc_ema} 天),退化为不过滤")
         else:
