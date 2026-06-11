@@ -3,6 +3,7 @@
 不发网络请求、不碰数据库——全部可单元测试。真实下单见 executor.execute_trade。
 """
 
+import math
 from dataclasses import dataclass
 
 # 与 config.trading.safety_factor 一致：止损必须在爆仓线之前留 1.5 倍缓冲。
@@ -23,3 +24,52 @@ class ManualOrderRequest:
 def compute_amount(margin_usdt: float, leverage: int, entry: float) -> float:
     """张数 = 保证金 * 杠杆 / 入场价。"""
     return margin_usdt * leverage / entry
+
+
+def validate(
+    req: ManualOrderRequest,
+    max_leverage: int,
+    exchange_max_leverage: int,
+    available_usdt: float,
+) -> list[str]:
+    """返回错误信息列表，空列表表示通过。"""
+    errs: list[str] = []
+
+    # 正数校验
+    for name, val in (("入场", req.entry), ("止损", req.stop_loss),
+                      ("止盈", req.take_profit), ("保证金", req.margin_usdt)):
+        if val <= 0:
+            errs.append(f"{name}价/值必须为正，得到 {val}")
+    if req.leverage < 1:
+        errs.append(f"杠杆必须 >= 1，得到 {req.leverage}")
+    if errs:
+        return errs  # 基础值非法时后续计算无意义
+
+    # 方向一致性
+    if req.side == "long":
+        if not (req.stop_loss < req.entry < req.take_profit):
+            errs.append("做多方向错误：要求 止损 < 入场 < 止盈")
+    elif req.side == "short":
+        if not (req.take_profit < req.entry < req.stop_loss):
+            errs.append("做空方向错误：要求 止盈 < 入场 < 止损")
+    else:
+        errs.append(f"side 必须是 long/short，得到 {req.side}")
+
+    # 爆仓保护：止损距离 * 杠杆 不能接近 1
+    stop_dist = abs(req.entry - req.stop_loss) / req.entry
+    if stop_dist > 0:
+        max_safe = math.floor(1.0 / (stop_dist * SAFETY_FACTOR))
+        if req.leverage > max_safe:
+            errs.append(f"杠杆 {req.leverage}x 过高有爆仓风险（止损距离 {stop_dist:.1%}），"
+                        f"最大安全杠杆 {max_safe}x")
+
+    # 余额
+    if req.margin_usdt > available_usdt:
+        errs.append(f"保证金 {req.margin_usdt} 超过可用余额 {available_usdt:.2f} USDT")
+
+    # 杠杆上限
+    cap = min(max_leverage, exchange_max_leverage)
+    if req.leverage > cap:
+        errs.append(f"杠杆超上限：{req.leverage}x > {cap}x（config {max_leverage}x / 交易所 {exchange_max_leverage}x）")
+
+    return errs

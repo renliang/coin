@@ -2,7 +2,7 @@
 
 import pytest
 
-from scanner.trader.manual import ManualOrderRequest, compute_amount
+from scanner.trader.manual import ManualOrderRequest, compute_amount, validate
 
 
 def _req(**kw):
@@ -26,3 +26,53 @@ class TestRequestFrozen:
         r = _req()
         with pytest.raises(Exception):
             r.entry = 0.1
+
+
+class TestValidate:
+    def _ok_args(self):
+        return dict(max_leverage=20, exchange_max_leverage=50, available_usdt=1000.0)
+
+    def test_valid_long_passes(self):
+        # long: sl 0.206 < entry 0.222 < tp 0.293；止损距离 7.2%，3x 安全
+        assert validate(_req(), **self._ok_args()) == []
+
+    def test_valid_short_passes(self):
+        # short: tp < entry < sl
+        r = _req(side="short", entry=0.162, stop_loss=0.172, take_profit=0.131)
+        assert validate(r, **self._ok_args()) == []
+
+    def test_long_wrong_direction_rejected(self):
+        # long 但 sl 在 entry 上方
+        r = _req(stop_loss=0.25)
+        errs = validate(r, **self._ok_args())
+        assert any("方向" in e for e in errs)
+
+    def test_short_wrong_direction_rejected(self):
+        r = _req(side="short", entry=0.162, stop_loss=0.15, take_profit=0.18)
+        errs = validate(r, **self._ok_args())
+        assert any("方向" in e for e in errs)
+
+    def test_liquidation_protection_rejects_high_leverage(self):
+        # 止损距离 5%，max_safe = 1/(0.05*1.5) = 13.3，20x 超限
+        r = _req(entry=1.0, stop_loss=0.95, take_profit=1.2, leverage=20)
+        errs = validate(r, **self._ok_args())
+        assert any("杠杆" in e and "爆仓" in e for e in errs)
+
+    def test_liquidation_protection_allows_safe_leverage(self):
+        r = _req(entry=1.0, stop_loss=0.95, take_profit=1.2, leverage=3)
+        assert validate(r, **self._ok_args()) == []
+
+    def test_margin_exceeds_balance_rejected(self):
+        r = _req(margin_usdt=2000.0)
+        errs = validate(r, **self._ok_args())
+        assert any("余额" in e for e in errs)
+
+    def test_leverage_above_cap_rejected(self):
+        r = _req(leverage=30)
+        errs = validate(r, max_leverage=20, exchange_max_leverage=50, available_usdt=1000.0)
+        assert any("杠杆上限" in e for e in errs)
+
+    def test_negative_values_rejected(self):
+        r = _req(entry=-1.0)
+        errs = validate(r, **self._ok_args())
+        assert len(errs) > 0
