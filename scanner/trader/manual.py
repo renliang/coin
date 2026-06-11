@@ -6,6 +6,8 @@
 import math
 from dataclasses import dataclass
 
+from scanner.signal import TradeSignal
+
 # 与 config.trading.safety_factor 一致：止损必须在爆仓线之前留 1.5 倍缓冲。
 SAFETY_FACTOR = 1.5
 
@@ -73,3 +75,21 @@ def validate(
         errs.append(f"超过杠杆上限：{req.leverage}x > {cap}x（config {max_leverage}x / 交易所 {exchange_max_leverage}x）")
 
     return errs
+
+
+def build_signal(req: ManualOrderRequest) -> TradeSignal:
+    """把手动请求转成 TradeSignal。方向不靠 signal_type，而由调用方显式传 is_short。"""
+    return TradeSignal(
+        symbol=req.symbol,
+        price=req.entry,
+        score=0.0,
+        drop_pct=0.0,
+        volume_ratio=0.0,
+        window_days=0,
+        entry_price=req.entry,
+        stop_loss_price=req.stop_loss,
+        take_profit_price=req.take_profit,
+        hold_days=0,
+        signal_type="manual",
+        mode="manual",
+    )

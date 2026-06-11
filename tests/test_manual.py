@@ -2,7 +2,8 @@
 
 import pytest
 
-from scanner.trader.manual import ManualOrderRequest, compute_amount, validate
+from scanner.trader.manual import ManualOrderRequest, compute_amount, validate, build_signal
+from scanner.signal import TradeSignal
 
 
 def _req(**kw):
@@ -76,3 +77,20 @@ class TestValidate:
         r = _req(entry=-1.0)
         errs = validate(r, **self._ok_args())
         assert len(errs) > 0
+
+
+class TestBuildSignal:
+    def test_maps_prices(self):
+        sig = build_signal(_req())
+        assert isinstance(sig, TradeSignal)
+        assert sig.symbol == "OPN/USDT"
+        assert sig.entry_price == 0.222
+        assert sig.stop_loss_price == 0.206
+        assert sig.take_profit_price == 0.293
+        assert sig.price == 0.222
+
+    def test_manual_markers(self):
+        sig = build_signal(_req())
+        assert sig.mode == "manual"
+        assert sig.signal_type == "manual"   # 固定值，不参与方向判断
+        assert sig.score == 0.0
