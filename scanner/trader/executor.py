@@ -36,14 +36,17 @@ def execute_trade(
     signal: TradeSignal,
     amount: float,
     leverage: int,
+    is_short: bool | None = None,
 ) -> bool:
     """执行单笔交易：设杠杆 → 限价开仓 → 挂 TPSL。
 
     如果 TPSL 挂失败，会撤掉主单保证不出现裸仓。
+    is_short=None 时沿用旧逻辑（signal_type=="顶背离"），手动下单显式传入方向。
     Returns True 如果成功，False 如果跳过。
     """
     symbol = signal.symbol
-    is_short = signal.signal_type == "顶背离"
+    if is_short is None:
+        is_short = signal.signal_type == "顶背离"
     side = "sell" if is_short else "buy"
     ps_params = position_side_params(is_short, exchange)
 
