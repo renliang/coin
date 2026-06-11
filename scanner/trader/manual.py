@@ -70,6 +70,6 @@ def validate(
     # 杠杆上限
     cap = min(max_leverage, exchange_max_leverage)
     if req.leverage > cap:
-        errs.append(f"杠杆超上限：{req.leverage}x > {cap}x（config {max_leverage}x / 交易所 {exchange_max_leverage}x）")
+        errs.append(f"超过杠杆上限：{req.leverage}x > {cap}x（config {max_leverage}x / 交易所 {exchange_max_leverage}x）")
 
     return errs
