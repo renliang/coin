@@ -94,6 +94,25 @@ def main(argv: list[str] | None = None) -> None:
                           help="过滤 R:R < N 的信号 (默认 1.5, 设 0 关闭)")
     p_digest.add_argument("--quiet", action="store_true", help="不在终端打印正文")
 
+    # ── positioning ───────────────────────────────────────
+    p_pos = sub.add_parser("positioning", help="大户多空比 / 持仓结构（聪明钱方向）")
+    p_pos.add_argument("symbol", help="交易对，如 OPN/USDT 或 OPN")
+
+    # ── levels ────────────────────────────────────────────
+    p_lv = sub.add_parser("levels", help="K 线关键点位（支撑/阻力/趋势/波动率）")
+    p_lv.add_argument("symbol", help="交易对，如 OPN/USDT 或 OPN")
+
+    # ── order ─────────────────────────────────────────────
+    p_order = sub.add_parser("order", help="手动限价下单（入场/止损/止盈 + 保证金/杠杆）")
+    p_order.add_argument("symbol", help="交易对，如 OPN 或 OPN/USDT")
+    p_order.add_argument("--side", required=True, choices=["long", "short"], help="方向")
+    p_order.add_argument("--entry", required=True, type=float, help="入场价（限价）")
+    p_order.add_argument("--sl", required=True, type=float, dest="sl", help="止损价")
+    p_order.add_argument("--tp", required=True, type=float, dest="tp", help="止盈价")
+    p_order.add_argument("--margin", required=True, type=float, help="保证金 USDT")
+    p_order.add_argument("--lev", required=True, type=int, help="杠杆")
+    p_order.add_argument("--yes", action="store_true", help="跳过 yes 确认")
+
     # ── portfolio ─────────────────────────────────────────
     p_port = sub.add_parser("portfolio", help="组合权重管理")
     p_port.add_argument(
@@ -126,6 +145,9 @@ def main(argv: list[str] | None = None) -> None:
         run_portfolio_status,
         run_portfolio_rebalance,
         run_portfolio_report,
+        run_positioning_cli,
+        run_levels_cli,
+        run_order_cli,
         show_tracking,
         show_history,
         execute_trading_pipeline,
@@ -195,6 +217,18 @@ def main(argv: list[str] | None = None) -> None:
         run_digest_cli(
             top_n=args.top, ema_period=args.ema,
             min_rr=args.min_rr, print_body=not args.quiet,
+        )
+
+    elif args.command == "positioning":
+        run_positioning_cli(args.symbol)
+
+    elif args.command == "levels":
+        run_levels_cli(args.symbol)
+
+    elif args.command == "order":
+        run_order_cli(
+            args.symbol, args.side, args.entry, args.sl, args.tp,
+            args.margin, args.lev, trading_config, skip_confirm=args.yes,
         )
 
     elif args.command == "portfolio":

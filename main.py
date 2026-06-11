@@ -448,11 +448,13 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
             print(f"[divergence] BTC EMA({btc_ema}) 状态: {regime}, 过滤阈值 score≥{btc_filter_min_score}")
 
     # Step 3: 背离检测
+    # direction: bullish_only / bearish_only / both(默认)。源头守卫跳过不需要的方向。
+    direction = div_cfg.get("direction", "both")
     print("[3/4] MACD背离检测中...")
     matches = []
     suppressed_bullish = 0
     for symbol, df in klines.items():
-        result = detect_divergence(df)
+        result = detect_divergence(df, direction=direction)
         if result.divergence_type == "none":
             continue
         is_bullish = result.divergence_type == "bullish"
@@ -1476,11 +1478,132 @@ def _build_legacy_argv(args: argparse.Namespace) -> list[str]:
     return cmd
 
 
+def run_order_cli(
+    symbol: str, side: str, entry: float, stop_loss: float, take_profit: float,
+    margin: float, leverage: int, trading_config, skip_confirm: bool = False,
+) -> None:
+    """手动限价下单：校验 → 预览 → 确认 → 下单。代理已在 load_config 注入。"""
+    from scanner.kline import get_authed_usdm, _usdm
+    from scanner.trader.manual import (
+        ManualOrderRequest, validate, compute_amount, build_signal, format_preview,
+    )
+    from scanner.trader.sizing import get_max_leverage
+    from scanner.trader.executor import execute_trade
+
+    if "/" not in symbol:
+        symbol = f"{symbol.upper()}/USDT"
+
+    req = ManualOrderRequest(
+        symbol=symbol, side=side, entry=entry, stop_loss=stop_loss,
+        take_profit=take_profit, margin_usdt=margin, leverage=leverage,
+    )
+
+    api_key = trading_config.get_api_key()
+    api_secret = trading_config.get_api_secret()
+    if not api_key or not api_secret:
+        print("[交易] API Key 未配置，请设置 BINANCE_API_KEY 和 BINANCE_API_SECRET")
+        return
+
+    proxy = ""
+    if _usdm and hasattr(_usdm, "httpsProxy"):
+        proxy = _usdm.httpsProxy or ""
+    exchange = get_authed_usdm(api_key, api_secret, proxy)
+
+    try:
+        exchange_max = get_max_leverage(exchange, symbol)
+        balance_info = exchange.fetch_balance()
+        available = float(balance_info.get("free", {}).get("USDT", 0))
+    except Exception as e:
+        print(f"[交易] 查询交易所失败: {e}")
+        return
+
+    errs = validate(req, trading_config.max_leverage, exchange_max, available)
+    if errs:
+        print("[下单被拒]")
+        for e in errs:
+            print(f"  - {e}")
+        return
+
+    amount = compute_amount(margin, leverage, entry)
+    amount = float(exchange.amount_to_precision(symbol, amount))
+
+    print(format_preview(req, amount))
+
+    if not skip_confirm:
+        ans = input("确认下单? 输入 yes: ").strip()
+        if ans != "yes":
+            print("已取消。")
+            return
+
+    ok = execute_trade(exchange, build_signal(req), amount, leverage,
+                       is_short=(side == "short"))
+    print("✅ 下单成功" if ok else "❌ 下单失败（详见日志）")
+
+
+def run_levels_cli(symbol: str) -> None:
+    """打印单个交易对的关键点位（日线 + 4h 支撑/阻力/趋势/波动率）。"""
+    from scanner.levels import fetch_levels
+
+    if "/" not in symbol:
+        symbol = f"{symbol.upper()}/USDT"
+
+    r = fetch_levels(symbol)
+    if r is None:
+        print(f"[错误] 无法获取 {symbol} 的 K 线数据（合约不存在或网络异常）")
+        return
+
+    vol_warn = "  ⚠️ 高波动" if r.atr_pct > 50 else ""
+    print(f"\n📈 {r.symbol} 关键点位（日线 + 4h）")
+    print(f"   现价 {r.last_price:g}   趋势 {r.trend}")
+    print(f"   日线 EMA20 {r.ema20_d:g}  EMA50 {r.ema50_d:g}  "
+          f"RSI {r.rsi_d:.0f}  ATR {r.atr_d:g} ({r.atr_pct:.0f}%){vol_warn}")
+    print(f"   4h   EMA20 {r.ema20_4h:g}  RSI {r.rsi_4h:.0f}")
+    print(f"   近30日  高 {r.swing_high_30d:g}  低 {r.swing_low_30d:g}")
+    print()
+    print("   🔺 阻力位（由近及远）")
+    for lv in r.resistances:
+        print(f"      {lv:g}   (+{(lv / r.last_price - 1) * 100:.1f}%)")
+    print(f"   ──────── 现价 {r.last_price:g} ────────")
+    print("   🔻 支撑位（由近及远）")
+    for lv in r.supports:
+        print(f"      {lv:g}   ({(lv / r.last_price - 1) * 100:.1f}%)")
+    print()
+
+
+def run_positioning_cli(symbol: str) -> None:
+    """打印单个永续的大户多空比 / 持仓结构（聪明钱方向替代）。
+
+    代理已在 load_config 注入 kline 单例，此处直接拉取即可。
+    """
+    from scanner.positioning import fetch_positioning
+
+    if "/" not in symbol:
+        symbol = f"{symbol.upper()}/USDT"
+
+    r = fetch_positioning(symbol)
+    if r is None:
+        print(f"[错误] 无法获取 {symbol} 的持仓数据（合约不存在或网络异常）")
+        return
+
+    bias_icon = {"偏多": "🟢", "偏空": "🔴", "中性": "⚪"}.get(r.bias, "")
+    print(f"\n📊 {r.symbol} 持仓结构（大户多空比 / 聪明钱方向）")
+    print(f"   现价 {r.mark_price:g}   24h {r.price_change_pct:+.1f}%   "
+          f"资金费率 {r.funding_rate * 100:+.4f}%")
+    print("   " + "─" * 40)
+    print(f"   大户持仓多空比   {r.top_position_ls:>6.2f}   → {r.bias} {bias_icon}")
+    print(f"   大户账户多空比   {r.top_account_ls:>6.2f}")
+    print(f"   散户账户多空比   {r.global_account_ls:>6.2f}")
+    print(f"   主动买卖比       {r.taker_buy_sell:>6.2f}   ({'买盘占优' if r.taker_buy_sell > 1 else '卖盘占优'})")
+    print(f"   持仓量(OI) 变化  {r.oi_change_pct:>+6.1f}%")
+    print(f"   持仓结构         {r.structure}")
+    print(f"\n💡 {r.summary}\n")
+
+
 def main():
     import sys
 
     # 检测是否使用了新子命令格式
-    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio", "digest"}
+    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio", "digest", "positioning", "levels", "order"}
     if len(sys.argv) > 1 and sys.argv[1] in known_subcommands:
         from cli import main as cli_main
         cli_main(sys.argv[1:])
