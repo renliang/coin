@@ -93,3 +93,24 @@ def build_signal(req: ManualOrderRequest) -> TradeSignal:
         signal_type="manual",
         mode="manual",
     )
+
+
+def format_preview(req: ManualOrderRequest, amount: float) -> str:
+    """生成下单前的人类可读预览文本。"""
+    side_cn = "做多" if req.side == "long" else "做空"
+    sl_pct = (req.stop_loss / req.entry - 1) * 100
+    tp_pct = (req.take_profit / req.entry - 1) * 100
+    notional = amount * req.entry
+    worst = amount * abs(req.entry - req.stop_loss)
+    best = amount * abs(req.take_profit - req.entry)
+    rr = best / worst if worst > 0 else 0.0
+    return (
+        "⚠️ 实盘下单确认 ──────────────────\n"
+        f"  {req.symbol}   {side_cn}   限价委托\n"
+        f"  入场 {req.entry:g}   止损 {req.stop_loss:g}({sl_pct:+.1f}%)   "
+        f"止盈 {req.take_profit:g}({tp_pct:+.1f}%)\n"
+        f"  保证金 {req.margin_usdt:g} USDT   杠杆 {req.leverage}x   "
+        f"张数 {amount:g}   名义 {notional:.1f} USDT\n"
+        f"  最坏亏损 ≈ -{worst:.1f} USDT   最好盈利 ≈ +{best:.1f} USDT   盈亏比 1:{rr:.1f}\n"
+        "─────────────────────────────────"
+    )

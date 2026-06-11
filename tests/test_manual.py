@@ -2,7 +2,9 @@
 
 import pytest
 
-from scanner.trader.manual import ManualOrderRequest, compute_amount, validate, build_signal
+from scanner.trader.manual import (
+    ManualOrderRequest, compute_amount, validate, build_signal, format_preview,
+)
 from scanner.signal import TradeSignal
 
 
@@ -94,3 +96,25 @@ class TestBuildSignal:
         assert sig.mode == "manual"
         assert sig.signal_type == "manual"   # 固定值，不参与方向判断
         assert sig.score == 0.0
+
+
+class TestFormatPreview:
+    def test_contains_key_fields(self):
+        text = format_preview(_req(), amount=675.0)
+        assert "OPN/USDT" in text
+        assert "做多" in text
+        assert "0.222" in text   # 入场
+        assert "0.206" in text   # 止损
+        assert "0.293" in text   # 止盈
+        assert "3x" in text      # 杠杆
+
+    def test_short_label(self):
+        r = _req(side="short", entry=0.162, stop_loss=0.172, take_profit=0.131)
+        text = format_preview(r, amount=100.0)
+        assert "做空" in text
+
+    def test_risk_reward_numbers(self):
+        # 最坏亏损 = 675 * |0.222-0.206| = 10.8；最好盈利 = 675 * |0.293-0.222| = 47.925
+        text = format_preview(_req(), amount=675.0)
+        assert "10.8" in text
+        assert "47.9" in text
