@@ -312,7 +312,6 @@ def run(config: dict, signal_config: SignalConfig, top_n: int | None = None, sym
     try:
         from scanner.optimize.feedback import ensure_outcomes_table, record_signal_outcome
         from scanner.optimize.feature_engine import extract_features
-        from scanner.kline import fetch_klines
         import json as _json
 
         ensure_outcomes_table()
@@ -573,7 +572,6 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     try:
         from scanner.optimize.feedback import ensure_outcomes_table, record_signal_outcome
         from scanner.optimize.feature_engine import extract_features
-        from scanner.kline import fetch_klines
         import json as _json
 
         ensure_outcomes_table()

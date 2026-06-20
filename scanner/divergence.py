@@ -94,6 +94,7 @@ def detect_divergence(
     min_distance: int = 15,
     max_distance: int = 60,
     min_price_diff: float = 0.05,
+    direction: str = "both",
 ) -> DivergenceResult:
     """在日K线数据中检测MACD背离。
 
@@ -123,6 +124,15 @@ def detect_divergence(
     highs = [i + warmup for i in highs]
 
     best_result = none_result
+
+    # direction 守卫(治本): 源头跳过不需要的方向。
+    #   清空对应枢轴列表, 使该方向的循环自然不执行,
+    #   避免高分顶背离在 best_result 竞争中挤掉真实底背离。
+    #   bullish_only 为默认: 顶背离 180d 回测为负 alpha(胜率<50%且递减)。
+    if direction == "bullish_only":
+        highs = []
+    elif direction == "bearish_only":
+        lows = []
 
     # 检查底背离: 遍历波谷对
     for i in range(len(lows) - 1):
