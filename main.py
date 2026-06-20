@@ -966,6 +966,24 @@ def run_serve(
         except Exception as e:
             logger.error("digest 生成失败: %s", e)
 
+    def _push_dingtalk_safe() -> None:
+        """把当日晨报推送到钉钉群机器人。失败/未配置都不影响主流程。"""
+        try:
+            from pathlib import Path
+            from alerts.dingtalk import send_markdown
+            date = datetime.now().strftime("%Y-%m-%d")
+            digest_file = Path("digests") / f"{date}.md"
+            if not digest_file.exists():
+                logger.warning("[dingtalk] 晨报文件 %s 不存在，跳过推送", digest_file)
+                return
+            text = digest_file.read_text(encoding="utf-8")
+            ok = send_markdown(f"Coin Quant 晨报 {date}", text)
+            logger.info(
+                "[dingtalk] 晨报推送%s", "成功" if ok else "跳过（未配置 webhook）或失败"
+            )
+        except Exception as e:
+            logger.error("[dingtalk] 推送异常: %s", e)
+
     def startup_scan():
         """容器启动立即跑：只刷数据，不下单（避免每次重启重复挂单）。"""
         logger.info("=== 启动扫描开始（accumulation + divergence，仅刷数据不下单）===")
@@ -987,6 +1005,7 @@ def run_serve(
             logger.info("trading.enabled=false，仅扫描不下单")
 
         _generate_digest_safe()
+        _push_dingtalk_safe()
         logger.info("=== 定时扫描结束 ===")
 
     # 启动时立即跑一次（避免进程在 08:10 之后启动导致当天扫描被跳过，但不下单）
