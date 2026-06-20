@@ -57,6 +57,28 @@ def calculate_leverage(
     return min(leverage, max_leverage, exchange_max)
 
 
+def clamp_fixed_leverage(
+    stop_distance: float,
+    fixed_leverage: int,
+    safety_factor: float,
+    exchange_max: int,
+) -> int:
+    """固定杠杆模式：返回应用杠杆，0 表示止损距离过大应跳过该单。
+
+    安全闸：若 stop_distance × leverage × safety_factor ≥ 1，
+    意味着价格反向触及止损前就会爆仓，返回 0 跳过。
+    交易所最大杠杆低于设定值时取交易所上限。
+    """
+    if stop_distance <= 0:
+        return 0
+    lev = min(fixed_leverage, exchange_max)
+    if lev < 1:
+        return 0
+    if stop_distance * lev * safety_factor >= 1.0:
+        return 0
+    return lev
+
+
 def get_max_leverage(exchange: ccxt.binanceusdm, symbol: str) -> int:
     """查询交易所该合约允许的最大杠杆。"""
     try:
@@ -81,12 +103,14 @@ def calculate_position(
     score: float,
     leverage: int,
     score_sizing: dict[float, float],
+    fixed_pct: float | None = None,
 ) -> float:
     """计算下单数量（以标的币为单位）。
 
     公式: amount = (balance * pct * leverage) / price
+    fixed_pct > 0 时固定保证金占比（覆盖评分查表），否则按评分查表。
     """
-    pct = get_position_pct(score, score_sizing)
+    pct = fixed_pct if fixed_pct and fixed_pct > 0 else get_position_pct(score, score_sizing)
     if pct <= 0:
         return 0.0
     notional = balance * pct * leverage

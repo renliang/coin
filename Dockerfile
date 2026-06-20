@@ -25,6 +25,7 @@ COPY sentiment/ ./sentiment/
 COPY portfolio/ ./portfolio/
 COPY api/ ./api/
 COPY cli/ ./cli/
+COPY alerts/ ./alerts/
 COPY main.py config.yaml ./
 
 # Frontend build artifacts

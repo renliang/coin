@@ -40,6 +40,10 @@ class TradingConfig:
     safety_factor: float = 1.5
     max_leverage: int = 20
     score_leverage: dict[float, float] | None = None
+    # 固定模式（0/0.0 表示沿用动态评分逻辑，向后兼容）
+    daily_top_n: int = 0          # >0 时每日只取评分最高的 N 个信号下单
+    fixed_leverage: int = 0       # >0 时固定杠杆（受交易所上限与止损安全闸约束）
+    fixed_position_pct: float = 0.0  # >0 时固定保证金占可用余额比例
 
     def __post_init__(self):
         if self.score_sizing is None:
@@ -104,6 +108,9 @@ def load_config(
         safety_factor=float(t.get("safety_factor", 1.5)),
         max_leverage=int(t.get("max_leverage", 20)),
         score_leverage=score_leverage,
+        daily_top_n=int(t.get("daily_top_n", 0)),
+        fixed_leverage=int(t.get("fixed_leverage", 0)),
+        fixed_position_pct=float(t.get("fixed_position_pct", 0.0)),
     )
 
     # schedule config
@@ -821,7 +828,7 @@ def execute_trading_pipeline(
     """交易管线：仓位过滤 → 计算仓位 → 下单执行。"""
     import logging
     from scanner.kline import get_authed_usdm
-    from scanner.trader.sizing import get_max_leverage, calculate_leverage, calculate_position
+    from scanner.trader.sizing import get_max_leverage, calculate_leverage, calculate_position, clamp_fixed_leverage
     from scanner.trader.position import filter_signals
     from scanner.trader.executor import execute_trade
 
@@ -870,14 +877,23 @@ def execute_trading_pipeline(
     for signal in filtered:
         stop_distance = abs(signal.entry_price - signal.stop_loss_price) / signal.entry_price
         exchange_max = get_max_leverage(exchange, signal.symbol)
-        leverage = calculate_leverage(
-            stop_distance=stop_distance,
-            score=signal.score,
-            safety_factor=trading_config.safety_factor,
-            max_leverage=trading_config.max_leverage,
-            exchange_max=exchange_max,
-            score_leverage=trading_config.score_leverage,
-        )
+        if trading_config.fixed_leverage > 0:
+            # 固定杠杆模式：止损距离过大(会先爆仓)时 clamp 返回 0 跳过
+            leverage = clamp_fixed_leverage(
+                stop_distance,
+                trading_config.fixed_leverage,
+                trading_config.safety_factor,
+                exchange_max,
+            )
+        else:
+            leverage = calculate_leverage(
+                stop_distance=stop_distance,
+                score=signal.score,
+                safety_factor=trading_config.safety_factor,
+                max_leverage=trading_config.max_leverage,
+                exchange_max=exchange_max,
+                score_leverage=trading_config.score_leverage,
+            )
         if leverage < 1:
             logger.warning("[%s] 止损距离 %.1f%% 过大，安全杠杆<1，跳过", signal.symbol, stop_distance * 100)
             print(f"[交易] {signal.symbol} 止损距离 {stop_distance:.1%} 过大，跳过")
@@ -888,6 +904,7 @@ def execute_trading_pipeline(
             score=signal.score,
             leverage=leverage,
             score_sizing=trading_config.score_sizing,
+            fixed_pct=trading_config.fixed_position_pct or None,
         )
         if amount <= 0:
             logger.warning("[%s] 计算仓位为 0，跳过", signal.symbol)
@@ -995,7 +1012,7 @@ def run_serve(
         div_signals = _scan_all_modes()
 
         if div_signals and trading_config.enabled:
-            top_n = trading_config.max_positions
+            top_n = trading_config.daily_top_n or trading_config.max_positions
             top_signals = sorted(div_signals, key=lambda s: s.score, reverse=True)[:top_n]
             logger.info("背离信号 %d 个，挂单 top %d (按 score 排序)", len(div_signals), len(top_signals))
             execute_trading_pipeline(top_signals, trading_config)
