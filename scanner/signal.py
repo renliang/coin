@@ -21,6 +21,9 @@ class SignalConfig:
     confirmation: bool = True
     confirmation_min_pass: int = 4
     max_stop_loss: float = 0.05
+    # 止盈幅度上限。防止高波动小币 ATR 过大时 (entry - n*ATR) 把做空止盈打成负数，
+    # 或盈利目标偏离现价过远而失真。与 max_stop_loss 对称。
+    max_take_profit: float = 0.30
 
 
 def calculate_atr(df: pd.DataFrame, period: int = 14) -> float:
@@ -67,6 +70,17 @@ def _entry_discount(score: float) -> float:
     if score >= 0.7:
         return 0.025
     return 0.03
+
+
+def _cap_take_profit(
+    entry: float, tp_price: float, is_bearish: bool, max_tp: float
+) -> float:
+    """限制止盈幅度。ATR 过大时做空止盈 (entry - n*ATR) 可能变负或偏离过远，
+    与止损的 max_stop_loss 截断对称处理，保证止盈价为正且盈利目标合理。"""
+    tp_dist = abs(tp_price - entry) / entry
+    if tp_dist <= max_tp:
+        return tp_price
+    return entry * (1 - max_tp) if is_bearish else entry * (1 + max_tp)
 
 
 def _try_sr_entry(
@@ -134,6 +148,9 @@ def generate_signals(
             sr = _try_sr_entry(df, price, is_bearish, atr, use_atr, signal_config)
             if sr is not None:
                 entry, sl_price, tp_price, sl_capped = sr
+                tp_price = _cap_take_profit(
+                    entry, tp_price, is_bearish, signal_config.max_take_profit
+                )
                 signals.append(TradeSignal(
                     symbol=m["symbol"],
                     price=price,
@@ -179,6 +196,10 @@ def generate_signals(
             if sl_dist > signal_config.max_stop_loss:
                 sl_price = entry * (1 + signal_config.max_stop_loss) if is_bearish else entry * (1 - signal_config.max_stop_loss)
                 sl_capped = True
+
+        tp_price = _cap_take_profit(
+            entry, tp_price, is_bearish, signal_config.max_take_profit
+        )
 
         signals.append(TradeSignal(
             symbol=m["symbol"],

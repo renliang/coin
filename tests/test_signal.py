@@ -249,6 +249,59 @@ def test_bearish_sl_capped():
     assert abs(s.stop_loss_price - 107.625) < 0.01   # 102.5 * 1.05
 
 
+def test_tp_capped_when_atr_makes_it_negative():
+    """高波动小币: 3×ATR 超过价格本身导致止盈变负 → 应被 max_take_profit 截断为正值。"""
+    # price=100, score=0.70 → entry=102.5, ATR=40 → raw_tp=102.5-3*40=-17.5 (负!)
+    # capped: tp = 102.5 * (1 - 0.30) = 71.75
+    matches = [
+        {"symbol": "X/USDT", "price": 100.0, "score": 0.70, "atr": 40.0,
+         "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
+         "signal_type": "顶背离", "mode": "divergence"},
+    ]
+    config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0,
+                          max_stop_loss=0.05, max_take_profit=0.30)
+    signals = generate_signals(matches, config)
+
+    assert len(signals) == 1
+    s = signals[0]
+    assert s.take_profit_price > 0
+    assert abs(s.take_profit_price - 71.75) < 0.01   # 102.5 * (1 - 0.30)
+
+
+def test_bullish_tp_capped():
+    """底背离 ATR 止盈超出 max_take_profit 时截断。"""
+    # price=100, score=0.70 → entry=97.5, ATR=40 → raw_tp=97.5+3*40=217.5 (距离123%) > 30%
+    # capped: tp = 97.5 * (1 + 0.30) = 126.75
+    matches = [
+        {"symbol": "Y/USDT", "price": 100.0, "score": 0.70, "atr": 40.0,
+         "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
+         "signal_type": "底背离", "mode": "divergence"},
+    ]
+    config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0,
+                          max_stop_loss=0.05, max_take_profit=0.30)
+    signals = generate_signals(matches, config)
+
+    assert len(signals) == 1
+    s = signals[0]
+    assert abs(s.take_profit_price - 126.75) < 0.01   # 97.5 * 1.30
+
+
+def test_tp_not_capped_when_within_limit():
+    """止盈幅度在 max_take_profit 以内时不截断。"""
+    # price=100, score=0.70 → entry=102.5, ATR=2 → tp=102.5-3*2=96.5 (距离5.9%) < 30%
+    matches = [
+        {"symbol": "X/USDT", "price": 100.0, "score": 0.70, "atr": 2.0,
+         "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
+         "signal_type": "顶背离", "mode": "divergence"},
+    ]
+    config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0,
+                          max_take_profit=0.30)
+    signals = generate_signals(matches, config)
+
+    assert len(signals) == 1
+    assert abs(signals[0].take_profit_price - 96.5) < 0.01   # 未截断
+
+
 def test_market_cap_m_copied_from_match():
     """generate_signals 应将 match 里的 market_cap_m 复制到 TradeSignal。"""
     matches = [
