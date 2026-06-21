@@ -91,6 +91,8 @@ def load_config(
     scanner_cfg = dict(raw.get("scanner", {}))
     if "divergence" in raw:
         scanner_cfg["divergence"] = raw["divergence"]
+    if "fib" in raw:
+        scanner_cfg["fib"] = raw["fib"]
 
     # trading config
     t = raw.get("trading", {})
@@ -652,6 +654,121 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
         f.write(tabulate(table_data, headers=headers, tablefmt="simple"))
         f.write("\n")
     print(f"结果已保存到 {json_path} 和 {txt_path}")
+    return signals
+
+
+def run_fib(
+    config: dict,
+    signal_config: SignalConfig,
+    top_n: int | None = None,
+    symbols_override: list[str] | None = None,
+) -> list[TradeSignal]:
+    """斐波那契价格行为扫描（fib 模式）。不做市值过滤，所有币种在范围内。"""
+    from scanner.fib_detector import detect_fib_setup
+
+    fib_cfg = config.get("fib", {}) if isinstance(config.get("fib"), dict) else {}
+    top_n = top_n or fib_cfg.get("top_n") or config.get("top_n", 20)
+
+    fib_min_score = fib_cfg.get("min_score")
+    if fib_min_score is not None and fib_min_score != signal_config.min_score:
+        signal_config = replace(signal_config, min_score=fib_min_score)
+
+    direction = fib_cfg.get("direction", "both")
+
+    if symbols_override:
+        symbols = symbols_override
+        print(f"[1/3] 使用指定的 {len(symbols)} 个交易对")
+    else:
+        print("[1/3] 获取Binance U本位永续与现货交集列表...")
+        symbols = fetch_futures_symbols()
+        print(f"       共 {len(symbols)} 个合约交易对")
+    if not symbols:
+        print("没有找到交易对。")
+        return []
+
+    print(f"[2/3] 从Binance拉取K线数据（{len(symbols)}个交易对，90天）...")
+    klines = fetch_klines_batch(symbols, days=90, delay=0.5)
+    print(f"       成功获取 {len(klines)} 个交易对的K线")
+
+    print("[3/3] 斐波价格行为检测中...")
+    matches = []
+    for symbol, df in klines.items():
+        setup = detect_fib_setup(df, direction=direction, cfg=fib_cfg)
+        if not setup.matched:
+            continue
+        matches.append({
+            "symbol": symbol,
+            "price": float(df["close"].iloc[-1]),
+            "drop_pct": 0,
+            "volume_ratio": setup.volume_ratio,
+            "window_days": 0,
+            "score": setup.score,
+            "signal_type": setup.signal_type,
+            "mode": "fib",
+            "atr": calculate_atr(df, period=signal_config.atr_period),
+            "fib_entry": setup.entry_price,
+            "fib_sl": setup.stop_loss_price,
+            "fib_tp": setup.take_profit_price,
+            "market_cap_m": 0,
+            "score_breakdown": setup.breakdown,
+        })
+    print(f"       斐波命中 {len(matches)} 个")
+    if not matches:
+        print("\n未找到符合条件的斐波形态。")
+        return []
+
+    ranked = rank_results(matches, top_n=top_n)
+
+    if signal_config.confirmation:
+        confirmed = []
+        for m in ranked:
+            conf_dir = "short" if m.get("signal_type") in ("斐波回调空", "结构突破空") else "long"
+            result = confirm_signal(klines[m["symbol"]], conf_dir, signal_config.confirmation_min_pass)
+            if result.passed:
+                m["base_score"] = m["score"]
+                m["confirm_bonus"] = result.bonus
+                m["score"] = round(m["base_score"] + result.bonus, 4)
+                confirmed.append(m)
+        ranked = sorted(confirmed, key=lambda x: x["score"], reverse=True)
+
+    if not ranked:
+        print("\n确认层过滤后没有剩余信号。")
+        return []
+
+    signals = generate_signals(ranked, signal_config, klines_map=klines)
+    print(f"[信号] 评分≥{signal_config.min_score} 过滤: {len(ranked)} -> {len(signals)} 个")
+    if not signals:
+        print("\n没有达到信号门槛的币种。")
+        return []
+
+    scan_id = save_scan(signals, mode="fib")
+    print(f"\n[跟踪] 本次扫描ID: {scan_id}，已记录 {len(signals)} 个信号")
+
+    table_data = []
+    for i, s in enumerate(signals, 1):
+        table_data.append([
+            i, s.symbol, s.signal_type,
+            f"{s.price:.4f}", f"{s.score:.2f}",
+            f"{s.entry_price:.4f}",
+            f"{s.stop_loss_price:.4f}" + (" [已收紧]" if s.sl_capped else ""),
+            f"{s.take_profit_price:.4f}",
+            s.hold_days,
+        ])
+    headers = ["排名", "币种", "类型", "价格", "评分", "入场价", "止损价", "止盈价", "持仓天数"]
+    print(f"\n找到 {len(signals)} 个斐波信号:\n")
+    print(tabulate(table_data, headers=headers, tablefmt="simple"))
+
+    os.makedirs("results", exist_ok=True)
+    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    json_path = f"results/fib_{ts}.json"
+    with open(json_path, "w") as f:
+        json.dump([{
+            "symbol": s.symbol, "signal_type": s.signal_type,
+            "price": s.price, "score": s.score,
+            "entry_price": s.entry_price, "stop_loss_price": s.stop_loss_price,
+            "take_profit_price": s.take_profit_price, "hold_days": s.hold_days,
+        } for s in signals], f, ensure_ascii=False, indent=2)
+    print(f"结果已保存到 {json_path}")
     return signals
 
 

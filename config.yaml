@@ -12,6 +12,26 @@ divergence:
   btc_filter: true
   btc_ema: 50
   btc_filter_min_score: 0.75
+fib:
+  direction: both                 # both | long_only | short_only
+  retracement_levels: [0.382, 0.5, 0.618, 0.786]
+  extension_levels: [1.272, 1.618]
+  golden_zone: [0.5, 0.618]
+  fib_tolerance: 0.015
+  pivot_left: 5
+  pivot_right: 5
+  min_swing_pct: 0.10
+  volume_spike_ratio: 1.2
+  volume_avg_period: 20
+  structure_lookback: 10
+  min_score: 0.80
+  top_n: 20
+  weights:
+    price_action: 0.35
+    fib: 0.25
+    volume: 0.25
+    structure: 0.15
+
 listing_intel:
   dexscreener_delay: 0.35
   enabled: true
