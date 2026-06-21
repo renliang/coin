@@ -15,8 +15,9 @@ RETURN_PERIODS = [1, 2, 3, 5, 7, 14, 30]
 # 模式标识
 MODE_ACCUMULATION = "accumulation"
 MODE_DIVERGENCE = "divergence"
+MODE_FIB = "fib"
 
-VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE)
+VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE, MODE_FIB)
 
 
 @dataclass
@@ -271,6 +272,32 @@ def _run_divergence_backtest(
     )
 
 
+def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[BacktestHit]:
+    """斐波模式滑动窗口回测（记录所有命中，多空皆可）。"""
+    from scanner.fib_detector import detect_fib_setup
+
+    fib_cfg = config.get("fib", {}) if isinstance(config.get("fib"), dict) else {}
+    direction = fib_cfg.get("direction", "both")
+
+    def detect(slice_df: pd.DataFrame):
+        setup = detect_fib_setup(slice_df, direction=direction, cfg=fib_cfg)
+        if not setup.matched:
+            return None
+        return True, setup.score, 0, {
+            "signal_type": setup.signal_type,
+            "pattern": setup.pattern,
+            "fib_ratio": setup.fib_ratio,
+        }
+
+    return _sliding_backtest(
+        klines,
+        detect_fn=detect,
+        dedup_gap=10,
+        min_history=40,
+        mode_label=MODE_FIB,
+    )
+
+
 # ─── 顶层入口 ────────────────────────────────────────────────────────────
 
 def run_backtest(
@@ -289,6 +316,8 @@ def run_backtest(
         return _run_accumulation_backtest(klines, config, confirmation, confirmation_min_pass)
     if mode == MODE_DIVERGENCE:
         return _run_divergence_backtest(klines, config)
+    if mode == MODE_FIB:
+        return _run_fib_backtest(klines, config)
     raise ValueError(f"unknown backtest mode: {mode}; valid={VALID_MODES}")
 
 
