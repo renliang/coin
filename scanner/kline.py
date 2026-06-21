@@ -156,6 +156,59 @@ def fetch_klines_batch(
     return results
 
 
+def fetch_ohlcv_df(
+    symbol: str, timeframe: str = "1d", limit: int = 100, use_futures: bool = True
+) -> pd.DataFrame | None:
+    """通用多周期 K 线拉取（保留最新未收盘 K，供实时点位计算）。失败返回 None。
+
+    与 fetch_klines 的区别：支持任意 timeframe，且不丢弃当天未收盘 K 线。
+    """
+    exchange = _get_binance_usdm() if use_futures else _get_exchange()
+    fetch_symbol = symbol
+    if use_futures and not symbol.endswith(":USDT"):
+        fetch_symbol = f"{symbol}:USDT"
+    try:
+        ohlcv = exchange.fetch_ohlcv(fetch_symbol, timeframe=timeframe, limit=limit)
+    except (ccxt.BadSymbol, ccxt.ExchangeError, ccxt.NetworkError, ccxt.RequestTimeout) as exc:
+        logger.warning("fetch_ohlcv_df %s %s failed: %s", symbol, timeframe, exc)
+        return None
+    if not ohlcv:
+        return None
+    df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
+    return df
+
+
+def fetch_positioning_data(symbol: str, period: str = "15m") -> dict | None:
+    """拉取币安永续"大户多空比 / 持仓量 / 资金费率 / 主动买卖"原始数据。
+
+    symbol 形如 'OPN/USDT'，内部转为 fapi 的 'OPNUSDT'。
+    走 futures/data/* 公开接口（无需签名），失败返回 None。
+    返回 dict 供 scanner.positioning.analyze_positioning 聚合。
+    """
+    base = symbol.split("/")[0]
+    fsym = f"{base}USDT"
+    usdm = _get_binance_usdm()
+    try:
+        return {
+            "premium": usdm.fapiPublicGetPremiumIndex({"symbol": fsym}),
+            "ticker": usdm.fapiPublicGetTicker24hr({"symbol": fsym}),
+            "global": usdm.fapiDataGetGlobalLongShortAccountRatio(
+                {"symbol": fsym, "period": "5m", "limit": 1}),
+            "top_account": usdm.fapiDataGetTopLongShortAccountRatio(
+                {"symbol": fsym, "period": period, "limit": 1}),
+            "top_position": usdm.fapiDataGetTopLongShortPositionRatio(
+                {"symbol": fsym, "period": period, "limit": 2}),
+            "taker": usdm.fapiDataGetTakerlongshortRatio(
+                {"symbol": fsym, "period": period, "limit": 2}),
+            "oi": usdm.fapiDataGetOpenInterestHist(
+                {"symbol": fsym, "period": "1h", "limit": 12}),
+        }
+    except (ccxt.BadSymbol, ccxt.ExchangeError, ccxt.NetworkError, ccxt.RequestTimeout) as exc:
+        logger.warning("fetch_positioning_data %s failed: %s", symbol, exc)
+        return None
+
+
 def fetch_ticker_price(symbol: str) -> float | None:
     """获取单个交易对的最新价格。失败返回 None。"""
     try:
