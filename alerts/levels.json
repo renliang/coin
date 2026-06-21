@@ -1,0 +1,62 @@
+{
+  "_comment": "AI/DePIN 关键位监控配置。dir=above 表示价格上穿该位时报警(突破/收复)；dir=below 表示下穿时报警(跌破/破位)。改价位/增删币只动这个文件即可。",
+  "tokens": {
+    "NOS": {
+      "cg_id": "nosana",
+      "note": "DePIN GPU 算力 · 相对最强",
+      "levels": [
+        { "price": 0.37,  "dir": "above", "tag": "突破触发",   "msg": "站上 0.37，多头确认，看进场" },
+        { "price": 0.419, "dir": "above", "tag": "目标位",     "msg": "触及 90d 高 0.419，考虑减仓" },
+        { "price": 0.30,  "dir": "below", "tag": "转弱",       "msg": "跌破 SMA50 0.30，强势减弱" },
+        { "price": 0.279, "dir": "below", "tag": "逻辑作废",   "msg": "跌破 0.279，相对强势逻辑作废" }
+      ]
+    },
+    "PEAQ": {
+      "cg_id": "peaq-2",
+      "note": "DePIN L1(车/机器人)",
+      "levels": [
+        { "price": 0.0297, "dir": "above", "tag": "突破触发", "msg": "站上 0.0297，看 0.0355" },
+        { "price": 0.0355, "dir": "above", "tag": "目标位",   "msg": "触及 90d 高 0.0355" },
+        { "price": 0.0230, "dir": "below", "tag": "低吸/支撑", "msg": "回到 SMA50 0.0230，关注缩量企稳" },
+        { "price": 0.0211, "dir": "below", "tag": "破位",     "msg": "跌破布林下轨 0.0211，走弱" }
+      ]
+    },
+    "NEAR": {
+      "cg_id": "near",
+      "note": "AI 公链 · 中市值确定性最高",
+      "levels": [
+        { "price": 2.18, "dir": "above", "tag": "修复信号", "msg": "收复 EMA20 2.18，短期止跌" },
+        { "price": 2.31, "dir": "above", "tag": "修复确认", "msg": "收复 SMA20 2.31，可建底仓" },
+        { "price": 1.79, "dir": "below", "tag": "生死线",   "msg": "测试 SMA50 1.79，本轮成败关键" },
+        { "price": 1.67, "dir": "below", "tag": "破位",     "msg": "跌破布林下轨 1.67，看 1.50" }
+      ]
+    },
+    "KAITO": {
+      "cg_id": "kaito",
+      "note": "AI InfoFi · 箱体最干净，止损最紧",
+      "levels": [
+        { "price": 0.49,  "dir": "above", "tag": "突破箱体", "msg": "突破箱体上沿 0.49，看 0.543" },
+        { "price": 0.543, "dir": "above", "tag": "目标位",   "msg": "触及 90d 高 0.543" },
+        { "price": 0.428, "dir": "below", "tag": "离场",     "msg": "跌破箱体下沿 0.428，规则离场" }
+      ]
+    },
+    "TAO": {
+      "cg_id": "bittensor",
+      "note": "去中心化 AI 龙头 · 板块风向标",
+      "levels": [
+        { "price": 239, "dir": "above", "tag": "板块见底灯", "msg": "收复 EMA20 239，整批 AI/DePIN 加仓信号" },
+        { "price": 186, "dir": "below", "tag": "板块破位",   "msg": "跌破生死线 186，板块还有下跌，减仓其他 AI 币" }
+      ]
+    },
+    "BASED": {
+      "cg_id": "based-one",
+      "note": "Based 超级应用(Hyperliquid) · 微盘高波动,只小仓",
+      "levels": [
+        { "price": 0.0710, "dir": "above", "tag": "短期止跌", "msg": "收复 EMA20 0.0710，震荡转强迹象" },
+        { "price": 0.0844, "dir": "above", "tag": "反弹确认", "msg": "突破 0.0844 阻力区，反弹确认，看 0.1125" },
+        { "price": 0.0589, "dir": "below", "tag": "转弱",     "msg": "跌破前低 0.0589，下跌或延续" },
+        { "price": 0.0504, "dir": "below", "tag": "创新低",   "msg": "跌破周期低 0.0504，破位创新低" }
+      ]
+    }
+  }
+}
