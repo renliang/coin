@@ -5,6 +5,8 @@ import pandas as pd
 
 from scanner.levels import nearest_support, nearest_resistance
 
+BEARISH_SIGNAL_TYPES = ("顶背离", "看空结构", "斐波回调空", "结构突破空")
+
 
 @dataclass
 class SignalConfig:
@@ -120,6 +122,32 @@ def _try_sr_entry(
     return entry, sl_price, tp_price, sl_capped
 
 
+def _try_fib_entry(
+    m: dict, signal_config: SignalConfig,
+) -> tuple[float, float, float, bool] | None:
+    """fib 模式：使用检测器预计算的 entry/sl/tp，套用止损/止盈截断。
+    返回 (entry, sl_price, tp_price, sl_capped) 或 None（字段缺失则降级）。
+    """
+    entry = m.get("fib_entry")
+    sl_raw = m.get("fib_sl")
+    tp = m.get("fib_tp")
+    if entry is None or sl_raw is None or tp is None or entry <= 0:
+        return None
+    is_bearish = m.get("signal_type", "") in BEARISH_SIGNAL_TYPES
+    sl_capped = False
+    sl_dist = abs(sl_raw - entry) / entry
+    if sl_dist > signal_config.max_stop_loss:
+        sl_price = (
+            entry * (1 + signal_config.max_stop_loss) if is_bearish
+            else entry * (1 - signal_config.max_stop_loss)
+        )
+        sl_capped = True
+    else:
+        sl_price = sl_raw
+    tp_price = _cap_take_profit(entry, tp, is_bearish, signal_config.max_take_profit)
+    return entry, sl_price, tp_price, sl_capped
+
+
 def generate_signals(
     matches: list[dict],
     signal_config: SignalConfig,
@@ -137,10 +165,27 @@ def generate_signals(
         price = m["price"]
         score = m["score"]
         signal_type = m.get("signal_type", "")
-        is_bearish = signal_type in ("顶背离", "看空结构")
+        is_bearish = signal_type in BEARISH_SIGNAL_TYPES
 
         atr = m.get("atr", 0)
         use_atr = atr > 0 and not math.isnan(atr)
+
+        # fib 模式：优先用检测器预计算点位
+        if m.get("mode") == "fib":
+            fib = _try_fib_entry(m, signal_config)
+            if fib is not None:
+                entry, sl_price, tp_price, sl_capped = fib
+                signals.append(TradeSignal(
+                    symbol=m["symbol"], price=price, score=score,
+                    drop_pct=m.get("drop_pct", 0), volume_ratio=m.get("volume_ratio", 0),
+                    window_days=m.get("window_days", 0), entry_price=entry,
+                    stop_loss_price=sl_price, take_profit_price=tp_price,
+                    hold_days=signal_config.hold_days, signal_type=signal_type,
+                    mode=m.get("mode", ""), sl_capped=sl_capped,
+                    market_cap_m=m.get("market_cap_m", 0.0), entry_method="fib",
+                    score_breakdown=m.get("score_breakdown"),
+                ))
+                continue
 
         # 支撑/阻力路径（优先）
         df = klines_map.get(m["symbol"]) if klines_map else None

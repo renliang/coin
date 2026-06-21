@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scanner.signal import SignalConfig, TradeSignal, generate_signals, calculate_atr
+from scanner.signal import SignalConfig, TradeSignal, generate_signals, calculate_atr, BEARISH_SIGNAL_TYPES
 
 
 def _make_sr_df(support: float, resistance: float, current_price: float) -> pd.DataFrame:
@@ -406,6 +406,36 @@ def test_sr_path_bearish_used_when_levels_found():
     assert abs(s.entry_price - resistance * 0.995) < 0.01   # 入场：阻力下方 0.5%
     assert abs(s.take_profit_price - support * 1.005) < 0.01 # TP：支撑上方 0.5%（空头平仓前于支撑）
     assert s.stop_loss_price > s.entry_price                  # 止损在入场价上方（空头）
+
+
+def test_fib_long_signal_uses_precomputed_points():
+    matches = [{
+        "symbol": "AAA/USDT", "price": 138.0, "score": 0.90,
+        "signal_type": "斐波回调多", "mode": "fib",
+        "fib_entry": 138.2, "fib_sl": 132.0, "fib_tp": 200.0,
+        "drop_pct": 0, "volume_ratio": 2.0, "window_days": 0,
+    }]
+    sigs = generate_signals(matches, SignalConfig(min_score=0.84, max_stop_loss=0.99, max_take_profit=0.99))
+    assert len(sigs) == 1
+    s = sigs[0]
+    assert s.entry_method == "fib"
+    assert s.entry_price == 138.2
+    assert s.stop_loss_price == 132.0
+    assert s.take_profit_price == 200.0
+
+
+def test_fib_short_is_bearish():
+    assert "斐波回调空" in BEARISH_SIGNAL_TYPES
+    assert "结构突破空" in BEARISH_SIGNAL_TYPES
+    matches = [{
+        "symbol": "BBB/USDT", "price": 150.0, "score": 0.90,
+        "signal_type": "斐波回调空", "mode": "fib",
+        "fib_entry": 150.0, "fib_sl": 156.0, "fib_tp": 100.0,
+        "drop_pct": 0, "volume_ratio": 2.0, "window_days": 0,
+    }]
+    sigs = generate_signals(matches, SignalConfig(min_score=0.84, max_stop_loss=0.99, max_take_profit=0.99))
+    assert len(sigs) == 1
+    assert sigs[0].stop_loss_price > sigs[0].entry_price
 
 
 def test_sr_path_bearish_fallback_when_resistance_too_far():
