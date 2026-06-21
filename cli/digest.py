@@ -126,7 +126,9 @@ def _format_signal(rank: int, sig: dict) -> str:
     tp_pct = abs(tp - entry) / entry if entry > 0 else 0.0
     rr = tp_pct / sl_pct if sl_pct > 0 else 0.0
 
-    label = f"{mode}" + (f" {sig_type}" if sig_type else "")
+    _MODE_TAG = {"accumulation": "「蓄力」", "divergence": "「背离」", "fib": "「斐波」"}
+    tag = _MODE_TAG.get(mode, f"[{mode}]")
+    label = tag + (f" {sig_type}" if sig_type else "")
     fmt = "${:,.6f}" if price < 1 else "${:,.4f}"
     return "\n".join([
         f"### {rank}. {symbol} — {label} (score {score:.2f})",
