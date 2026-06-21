@@ -70,6 +70,7 @@ _DEFAULTS = MappingProxyType({
     "min_swing_pct": 0.10,
     "volume_spike_ratio": 1.2,
     "volume_avg_period": 20,
+    "structure_lookback": 10,
     "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15},
 })
 
@@ -126,7 +127,7 @@ def detect_fib_setup(
     elif eng is not None and eng.matched and eng.direction == want:
         pattern, pa_strength = "engulfing", eng.strength
     if not pattern:
-        return _no_match()
+        return _detect_breakout_retrace(df, leg, fib, hit, cand_dir, direction, cfg)
 
     vol_ratio, vol_score = _volume_score(
         df,
@@ -190,4 +191,63 @@ def detect_fib_setup(
         volume_ratio=vol_ratio,
         structure_aligned=structure_aligned,
         breakdown=breakdown,
+    )
+
+
+def _detect_breakout_retrace(df, leg, fib, hit, cand_dir, direction, cfg) -> FibSetup:
+    """场景B：近 structure_lookback 根内发生 MSS，且当前回踩到斐波位。"""
+    lookback = _cfg_get(cfg, "structure_lookback")
+    want = "bullish" if cand_dir == "long" else "bearish"
+    pl = _cfg_get(cfg, "pivot_left")
+    pr = _cfg_get(cfg, "pivot_right")
+    broke = False
+    for k in range(1, min(lookback, len(df) - pl - pr) + 1):
+        sub = df.iloc[: len(df) - k + 1] if k > 1 else df
+        mss = detect_structure_break(sub, pl, pr)
+        if mss.matched and mss.direction == want:
+            broke = True
+            break
+    if not broke:
+        return _no_match()
+
+    fib_ratio, fib_level = hit
+    vol_ratio, vol_score = _volume_score(
+        df, _cfg_get(cfg, "volume_avg_period"), _cfg_get(cfg, "volume_spike_ratio"),
+    )
+    w = {**_DEFAULTS["weights"], **_cfg_get(cfg, "weights")}
+    fib_sub = _fib_score(fib_ratio, tuple(_cfg_get(cfg, "golden_zone")))
+    pa_strength = 0.7  # 结构突破本身作为价格行为信号的基准强度
+    struct_score = 1.0
+    score = round(
+        w["price_action"] * pa_strength + w["fib"] * fib_sub
+        + w["volume"] * vol_score + w["structure"] * struct_score,
+        4,
+    )
+    atr = calculate_atr(df, period=14)
+    atr = atr if math.isfinite(atr) else 0.0
+    entry = fib_level
+    if cand_dir == "long":
+        stop = leg.low - 0.3 * atr
+        take = fib.extensions.get(1.272, leg.high)
+        signal_type = "结构突破多"
+    else:
+        stop = leg.high + 0.3 * atr
+        take = fib.extensions.get(1.272, leg.low)
+        signal_type = "结构突破空"
+    breakdown = {
+        "mode": "fib", "setup": "breakout",
+        "components": [
+            {"name": "价格行为", "score": pa_strength, "weight": w["price_action"]},
+            {"name": "斐波精度", "score": fib_sub, "weight": w["fib"]},
+            {"name": "成交量", "score": vol_score, "weight": w["volume"]},
+            {"name": "结构对齐", "score": struct_score, "weight": w["structure"]},
+        ],
+        "pattern": "mss", "fib_ratio": fib_ratio,
+        "volume_ratio": round(vol_ratio, 3), "structure_aligned": True, "total": score,
+    }
+    return FibSetup(
+        matched=True, signal_type=signal_type, direction=cand_dir, score=score,
+        entry_price=entry, stop_loss_price=stop, take_profit_price=take,
+        fib_ratio=fib_ratio, pattern="mss", volume_ratio=vol_ratio,
+        structure_aligned=True, breakdown=breakdown,
     )

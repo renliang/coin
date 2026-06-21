@@ -152,3 +152,25 @@ def test_partial_weights_does_not_crash():
            "weights": {"price_action": 0.5}}
     setup = detect_fib_setup(_uptrend_pullback_df(), direction="both", cfg=cfg)
     assert setup.matched is True  # 不崩溃即达目的
+
+
+def test_detect_breakout_retrace_long():
+    """先 MSS 向上突破，随后回踩到斐波位，末根非 pin/吞没但结构突破成立。"""
+    highs, lows, closes, vols = [], [], [], []
+    base = [100, 100, 99, 100, 101, 102, 101, 100, 101, 102]  # 形成 pivot high≈102
+    for p in base:
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(100.0)
+    for p in [110, 125, 130]:  # 放量突破到 130
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(300.0)
+    for p in [122, 118, 115]:  # 回踩到突破腿 0.5 附近，普通小阴线
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(120.0)
+    df = pd.DataFrame({"open": closes, "high": highs, "low": lows, "close": closes, "volume": vols})
+    cfg = {"retracement_levels": [0.382, 0.5, 0.618], "extension_levels": [1.272, 1.618],
+           "golden_zone": [0.5, 0.618], "fib_tolerance": 0.05, "pivot_left": 2, "pivot_right": 2,
+           "min_swing_pct": 0.10, "volume_spike_ratio": 1.2, "volume_avg_period": 10,
+           "structure_lookback": 8,
+           "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15}}
+    setup = detect_fib_setup(df, direction="both", cfg=cfg)
+    assert setup.matched is True
+    assert setup.signal_type == "结构突破多"
+    assert setup.entry_price > 0
