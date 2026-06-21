@@ -51,7 +51,7 @@ optimized:
   w_trend: 0.2311
   w_volume: 0.4463
 proxy:
-  https: ""
+  https: "http://127.0.0.1:7897"
 scanner:
   # accumulation 蓄力模式配置
   # BTC 大盘过滤 (2026-05-11 校准 365d 数据):
@@ -87,6 +87,13 @@ signal:
   min_score: 0.84
   stop_loss: 0.05
   take_profit: 0.08
+  # 跟踪止盈 (2026-06-09 校准: 44币吸筹 + 51币底背离 历史回测)
+  # trail=0.25 / sl=0.15 / hold=30 → 吸筹平均+20.4% 底背离+17.4%, 完胜死拿(-10%)。
+  # 15%跟踪对加密太紧(伤收益), 30%基本退化成死扛到期; 25%为甜区。
+  trailing_enabled: true
+  trailing_stop: 0.25
+  trailing_sl: 0.15
+  trailing_max_hold: 30
 trading:
   api_key_env: BINANCE_API_KEY
   api_secret_env: BINANCE_API_SECRET
@@ -95,6 +102,10 @@ trading:
   max_positions: 5
   order_timeout_minutes: 30
   safety_factor: 1.5
+  # 固定模式策略：每日只下评分最高 1 单、固定 10x、20% 余额做保证金
+  daily_top_n: 1
+  fixed_leverage: 10
+  fixed_position_pct: 0.2
   score_leverage:
     0.6: 0.4
     0.7: 0.6
