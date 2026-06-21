@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scanner.price_action import detect_pin_bar, detect_engulfing
+from scanner.price_action import detect_pin_bar, detect_engulfing, detect_structure_break
 
 
 def _candle(o, h, l, c):
@@ -91,3 +91,48 @@ def test_engulfing_strength_scales_with_body_ratio():
     r = detect_engulfing(prev, curr)
     assert r.matched is True
     assert abs(r.strength - 0.5) < 0.05
+
+
+def _df(highs, lows, closes):
+    return pd.DataFrame({
+        "open": closes, "high": highs, "low": lows,
+        "close": closes, "volume": [1000.0] * len(closes),
+    })
+
+
+def test_bullish_structure_break():
+    # 中部形成 pivot high=110(index 2, left=right=2)，末根收盘 115 突破
+    highs = [100, 101, 110, 102, 103, 104, 105, 106, 115]
+    lows = [95, 96, 97, 98, 99, 100, 101, 102, 103]
+    closes = [98, 99, 105, 100, 101, 102, 103, 104, 115]
+    r = detect_structure_break(_df(highs, lows, closes), pivot_left=2, pivot_right=2)
+    assert r.matched is True
+    assert r.direction == "bullish"
+
+
+def test_bearish_structure_break():
+    lows = [100, 99, 90, 98, 97, 96, 95, 94, 85]
+    highs = [105, 104, 103, 102, 101, 100, 99, 98, 97]
+    closes = [102, 101, 95, 100, 99, 98, 97, 96, 85]
+    r = detect_structure_break(_df(highs, lows, closes), pivot_left=2, pivot_right=2)
+    assert r.matched is True
+    assert r.direction == "bearish"
+
+
+def test_no_break_when_inside_range():
+    # 9 行：pivot high=110 在 index 3（left=2 right=2 可确认），末收 104 < 110
+    highs =  [98,  99, 100, 110, 102, 103, 104, 105, 106]
+    lows =   [90,  91,  92,  97,  98,  99, 100, 101, 102]
+    closes = [95,  96,  97, 105, 100, 101, 102, 103, 104]
+    r = detect_structure_break(_df(highs, lows, closes), pivot_left=2, pivot_right=2)
+    assert r.matched is False
+
+
+def test_structure_break_insufficient_data_returns_false():
+    # 行数 < left+right+1，无法确认 pivot
+    highs = [100, 101, 102]
+    lows = [99, 100, 101]
+    closes = [100, 101, 102]
+    r = detect_structure_break(_df(highs, lows, closes), pivot_left=5, pivot_right=5)
+    assert r.matched is False
+    assert r.direction == "none"

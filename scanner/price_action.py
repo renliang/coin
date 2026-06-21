@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
 # 主导影线占全幅 2/3 时 strength 记为 1.0
@@ -72,4 +73,44 @@ def detect_engulfing(prev: pd.Series, curr: pd.Series) -> PatternResult:
         return PatternResult(True, "bullish", strength)
     if prev_bull and curr_bear and co >= pc and cc <= po and cc < prev_mid:
         return PatternResult(True, "bearish", strength)
+    return PatternResult(False, "none", 0.0)
+
+
+def _recent_pivot(
+    values: np.ndarray, left: int, right: int, kind: Literal["high", "low"]
+) -> float | None:
+    """返回时间上最近一个已确认的 pivot 价格（kind='high'|'low'），无则 None。
+    确认需右侧 right 根，故最近 pivot 至少在倒数第 right+1 根。
+    """
+    n = len(values)
+    for i in range(n - right - 1, left - 1, -1):
+        wl = values[i - left:i]
+        wr = values[i + 1:i + right + 1]
+        if kind == "high" and values[i] > max(wl) and values[i] > max(wr):
+            return float(values[i])
+        if kind == "low" and values[i] < min(wl) and values[i] < min(wr):
+            return float(values[i])
+    return None
+
+
+def detect_structure_break(
+    df: pd.DataFrame, pivot_left: int = 5, pivot_right: int = 5,
+) -> PatternResult:
+    """市场结构破坏 MSS（以收盘判定）。
+    看涨：最近收盘向上突破最近一个 pivot 高点。看跌：跌破最近 pivot 低点。
+    数据不足 (len < left+right+1) 时无法确认 pivot，返回 no-match（不抛异常，
+    便于滑动回测对短切片安全调用）。真实 OHLC 下收盘不可能同时破高破低，
+    故 bullish 优先判定。
+    """
+    if len(df) < pivot_left + pivot_right + 1:
+        return PatternResult(False, "none", 0.0)
+    highs = df["high"].values.astype(float)
+    lows = df["low"].values.astype(float)
+    last_close = float(df["close"].iloc[-1])
+    ph = _recent_pivot(highs, pivot_left, pivot_right, "high")
+    pl = _recent_pivot(lows, pivot_left, pivot_right, "low")
+    if ph is not None and last_close > ph:
+        return PatternResult(True, "bullish", 1.0)
+    if pl is not None and last_close < pl:
+        return PatternResult(True, "bearish", 1.0)
     return PatternResult(False, "none", 0.0)
