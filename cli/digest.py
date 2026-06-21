@@ -39,7 +39,7 @@ def _fallback_latest_scan() -> tuple[list[dict], str | None]:
     try:
         all_signals: list[dict] = []
         latest_time: str | None = None
-        for mode in ("accumulation", "divergence"):
+        for mode in ("accumulation", "divergence", "fib"):
             scan_row = conn.execute(
                 """SELECT MAX(s.id) AS max_id, MAX(s.scan_time) AS scan_time
                    FROM scans s JOIN scan_results r ON r.scan_id = s.id
@@ -89,6 +89,7 @@ def _load_signals(min_rr: float = 0.0) -> tuple[list[dict], str, bool, dict]:
     """
     accum = get_today_scans("accumulation")
     div = get_today_scans("divergence")
+    fib = get_today_scans("fib")
     today = datetime.now().strftime("%Y-%m-%d")
 
     def pipeline(raw: list[dict]) -> tuple[list[dict], dict]:
@@ -101,8 +102,8 @@ def _load_signals(min_rr: float = 0.0) -> tuple[list[dict], str, bool, dict]:
             "after_rr_filter": len(kept),
         }
 
-    if accum or div:
-        merged, counts = pipeline(accum + div)
+    if accum or div or fib:
+        merged, counts = pipeline(accum + div + fib)
         return merged, today, True, counts
 
     fallback, last_time = _fallback_latest_scan()
@@ -168,7 +169,7 @@ def _render(
     src = "今日扫描" if is_today else f"最近扫描 ({scan_label})"
     parts += [f"## Top {top_n} 候选 — {src}", ""]
     parts.append(
-        f"数据源: accumulation + divergence 合并按 score 排序 | R:R 门槛 ≥ {min_rr}"
+        f"数据源: accumulation + divergence + fib 合并按 score 排序 | R:R 门槛 ≥ {min_rr}"
     )
     parts.append(
         f"过滤过程: 入库 {counts['raw']} → 有效字段 {counts['valid_format']} "
