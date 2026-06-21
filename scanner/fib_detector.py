@@ -1,6 +1,12 @@
+import math
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import pandas as pd
+
+from scanner.fib import find_swing_leg, compute_fib_levels, nearest_retracement
+from scanner.price_action import detect_pin_bar, detect_engulfing, detect_structure_break
+from scanner.signal import calculate_atr
 
 
 @dataclass(frozen=True)
@@ -48,3 +54,140 @@ def _volume_score(df: pd.DataFrame, period: int, spike_ratio: float) -> tuple[fl
     else:
         score = max(0.0, ratio / spike_ratio) * 0.5
     return ratio, score
+
+
+def _no_match() -> FibSetup:
+    return FibSetup(False, "", "none", 0.0, 0.0, 0.0, 0.0, 0.0, "", 0.0, False, {})
+
+
+_DEFAULTS = MappingProxyType({
+    "retracement_levels": [0.382, 0.5, 0.618, 0.786],
+    "extension_levels": [1.272, 1.618],
+    "golden_zone": [0.5, 0.618],
+    "fib_tolerance": 0.015,
+    "pivot_left": 5,
+    "pivot_right": 5,
+    "min_swing_pct": 0.10,
+    "volume_spike_ratio": 1.2,
+    "volume_avg_period": 20,
+    "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15},
+})
+
+
+def _cfg_get(cfg: dict, key: str) -> object:
+    return cfg.get(key, _DEFAULTS[key]) if cfg else _DEFAULTS[key]
+
+
+def detect_fib_setup(
+    df: pd.DataFrame,
+    direction: str = "both",
+    cfg: dict | None = None,
+) -> FibSetup:
+    """斐波回调反转 setup（场景A）。
+    价格行为(pin/engulfing)+成交量=信号；斐波回调位=入场点。
+    direction: both | long_only | short_only。
+    """
+    cfg = cfg or {}
+    if direction not in {"both", "long_only", "short_only"}:
+        raise ValueError(f"direction must be both/long_only/short_only, got {direction!r}")
+    leg = find_swing_leg(
+        df,
+        pivot_left=_cfg_get(cfg, "pivot_left"),
+        pivot_right=_cfg_get(cfg, "pivot_right"),
+        min_swing_pct=_cfg_get(cfg, "min_swing_pct"),
+    )
+    if leg is None:
+        return _no_match()
+
+    cand_dir = "long" if leg.direction == "up" else "short"
+    if direction == "long_only" and cand_dir != "long":
+        return _no_match()
+    if direction == "short_only" and cand_dir != "short":
+        return _no_match()
+
+    fib = compute_fib_levels(
+        leg,
+        _cfg_get(cfg, "retracement_levels"),
+        _cfg_get(cfg, "extension_levels"),
+    )
+    price = float(df["close"].iloc[-1])
+    hit = nearest_retracement(fib, price, _cfg_get(cfg, "fib_tolerance"))
+    if hit is None:
+        return _no_match()
+    fib_ratio, fib_level = hit
+
+    want = "bullish" if cand_dir == "long" else "bearish"
+    pin = detect_pin_bar(df.iloc[-1])
+    eng = detect_engulfing(df.iloc[-2], df.iloc[-1]) if len(df) >= 2 else None
+    pattern = ""
+    pa_strength = 0.0
+    if pin.matched and pin.direction == want:
+        pattern, pa_strength = "pin", pin.strength
+    elif eng is not None and eng.matched and eng.direction == want:
+        pattern, pa_strength = "engulfing", eng.strength
+    if not pattern:
+        return _no_match()
+
+    vol_ratio, vol_score = _volume_score(
+        df,
+        _cfg_get(cfg, "volume_avg_period"),
+        _cfg_get(cfg, "volume_spike_ratio"),
+    )
+
+    mss = detect_structure_break(df, _cfg_get(cfg, "pivot_left"), _cfg_get(cfg, "pivot_right"))
+    structure_aligned = mss.matched and mss.direction == want
+    struct_score = 1.0 if structure_aligned else 0.5
+
+    w = {**_DEFAULTS["weights"], **_cfg_get(cfg, "weights")}
+    fib_sub = _fib_score(fib_ratio, tuple(_cfg_get(cfg, "golden_zone")))
+    score = round(
+        w["price_action"] * pa_strength
+        + w["fib"] * fib_sub
+        + w["volume"] * vol_score
+        + w["structure"] * struct_score,
+        4,
+    )
+
+    atr = calculate_atr(df, period=14)
+    atr = atr if math.isfinite(atr) else 0.0
+    last_low = float(df["low"].iloc[-1])
+    last_high = float(df["high"].iloc[-1])
+    entry = fib_level
+    if cand_dir == "long":
+        stop = min(last_low, leg.low) - 0.3 * atr
+        take = leg.high
+        signal_type = "斐波回调多"
+    else:
+        stop = max(last_high, leg.high) + 0.3 * atr
+        take = leg.low
+        signal_type = "斐波回调空"
+
+    breakdown = {
+        "mode": "fib",
+        "setup": "pullback",
+        "components": [
+            {"name": "价格行为", "score": pa_strength, "weight": w["price_action"]},
+            {"name": "斐波精度", "score": fib_sub, "weight": w["fib"]},
+            {"name": "成交量", "score": vol_score, "weight": w["volume"]},
+            {"name": "结构对齐", "score": struct_score, "weight": w["structure"]},
+        ],
+        "pattern": pattern,
+        "fib_ratio": fib_ratio,
+        "volume_ratio": round(vol_ratio, 3),
+        "structure_aligned": structure_aligned,
+        "total": score,
+    }
+    return FibSetup(
+        matched=True,
+        signal_type=signal_type,
+        direction=cand_dir,
+        score=score,
+        entry_price=entry,
+        stop_loss_price=stop,
+        take_profit_price=take,
+        fib_ratio=fib_ratio,
+        pattern=pattern,
+        volume_ratio=vol_ratio,
+        structure_aligned=structure_aligned,
+        breakdown=breakdown,
+    )

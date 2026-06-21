@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scanner.fib_detector import FibSetup, _fib_score, _volume_score
+from scanner.fib_detector import FibSetup, _fib_score, _volume_score, detect_fib_setup
 
 
 def test_fib_score_golden_zone_is_max():
@@ -56,3 +56,99 @@ def test_fibsetup_default_no_match():
                  fib_ratio=0.0, pattern="", volume_ratio=0.0,
                  structure_aligned=False, breakdown={})
     assert s.matched is False
+
+
+def _uptrend_pullback_df():
+    """构造：先涨出 up leg（low≈100→high≈200），再回调到 0.618≈138 处，
+    末根是放量看涨锤子（下影长、收盘高）。"""
+    highs, lows, closes, vols = [], [], [], []
+    base = [100, 100, 99, 100, 101, 120, 150, 180, 200, 199, 198]
+    for p in base:
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(100.0)
+    for p in [185, 170, 155, 145, 140]:
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(80.0)
+    # 末根：放量看涨锤子，落在 0.618≈138.2 附近，下影到 132，收盘 139
+    highs.append(140.0); lows.append(132.0); closes.append(139.0)
+    opens = closes.copy()
+    opens[-1] = 139.2  # 小实体
+    vols.append(300.0)  # 放量
+    df = pd.DataFrame({"open": opens, "high": highs, "low": lows, "close": closes, "volume": vols})
+    return df
+
+
+def test_detect_pullback_long_setup():
+    cfg = {"retracement_levels": [0.382, 0.5, 0.618, 0.786],
+           "extension_levels": [1.272, 1.618], "golden_zone": [0.5, 0.618],
+           "fib_tolerance": 0.03, "pivot_left": 2, "pivot_right": 2,
+           "min_swing_pct": 0.10, "volume_spike_ratio": 1.2, "volume_avg_period": 10,
+           "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15}}
+    setup = detect_fib_setup(_uptrend_pullback_df(), direction="both", cfg=cfg)
+    assert setup.matched is True
+    assert setup.direction == "long"
+    assert setup.signal_type == "斐波回调多"
+    assert 0.0 < setup.score <= 1.0
+    assert setup.entry_price > 0
+    assert setup.stop_loss_price < setup.entry_price
+    assert setup.take_profit_price > setup.entry_price
+
+
+def test_direction_filter_blocks_long():
+    cfg = {"retracement_levels": [0.618], "extension_levels": [1.272],
+           "golden_zone": [0.5, 0.618], "fib_tolerance": 0.03,
+           "pivot_left": 2, "pivot_right": 2, "min_swing_pct": 0.10,
+           "volume_spike_ratio": 1.2, "volume_avg_period": 10,
+           "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15}}
+    setup = detect_fib_setup(_uptrend_pullback_df(), direction="short_only", cfg=cfg)
+    assert setup.matched is False
+
+
+def test_no_swing_returns_no_match():
+    flat = pd.DataFrame({
+        "open": [100] * 30, "high": [101] * 30, "low": [99] * 30,
+        "close": [100] * 30, "volume": [100.0] * 30,
+    })
+    setup = detect_fib_setup(flat, direction="both", cfg={})
+    assert setup.matched is False
+
+
+def _downtrend_pullback_df():
+    """先跌出 down leg（high≈202→low≈99），再反弹到 0.618≈162.6 处，
+    末根是放量看跌流星（上影长、收盘低）。"""
+    highs, lows, closes, vols = [], [], [], []
+    base = [200, 200, 201, 200, 199, 180, 150, 120, 100, 101, 102]
+    for p in base:
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(100.0)
+    for p in [115, 130, 145, 155, 160]:
+        highs.append(p + 1); lows.append(p - 1); closes.append(p); vols.append(80.0)
+    # 末根：放量看跌流星，落在 0.618≈162.6 附近，上影到 169，收盘 161
+    highs.append(169.0); lows.append(160.0); closes.append(161.0)
+    opens = closes.copy()
+    opens[-1] = 160.8  # 小实体，收盘靠下
+    vols.append(300.0)
+    df = pd.DataFrame({"open": opens, "high": highs, "low": lows, "close": closes, "volume": vols})
+    return df
+
+
+def test_detect_pullback_short_setup():
+    cfg = {"retracement_levels": [0.382, 0.5, 0.618, 0.786],
+           "extension_levels": [1.272, 1.618], "golden_zone": [0.5, 0.618],
+           "fib_tolerance": 0.03, "pivot_left": 2, "pivot_right": 2,
+           "min_swing_pct": 0.10, "volume_spike_ratio": 1.2, "volume_avg_period": 10,
+           "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15}}
+    setup = detect_fib_setup(_downtrend_pullback_df(), direction="both", cfg=cfg)
+    assert setup.matched is True
+    assert setup.direction == "short"
+    assert setup.signal_type == "斐波回调空"
+    assert setup.stop_loss_price > setup.entry_price   # 空单止损在上方
+    assert setup.take_profit_price < setup.entry_price
+
+
+def test_partial_weights_does_not_crash():
+    # 只给部分 weights，应与默认合并而非 KeyError
+    cfg = {"retracement_levels": [0.618], "extension_levels": [1.272],
+           "golden_zone": [0.5, 0.618], "fib_tolerance": 0.03,
+           "pivot_left": 2, "pivot_right": 2, "min_swing_pct": 0.10,
+           "volume_spike_ratio": 1.2, "volume_avg_period": 10,
+           "weights": {"price_action": 0.5}}
+    setup = detect_fib_setup(_uptrend_pullback_df(), direction="both", cfg=cfg)
+    assert setup.matched is True  # 不崩溃即达目的
