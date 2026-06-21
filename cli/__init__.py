@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> None:
     p_scan = sub.add_parser("scan", help="扫描信号（蓄力/背离）")
     p_scan.add_argument(
         "--mode", "-m",
-        choices=["accumulation", "divergence"],
+        choices=["accumulation", "divergence", "fib"],
         default="divergence",
         help="扫描模式 (默认: divergence)",
     )
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> None:
     p_bt = sub.add_parser("backtest", help="回测验证形态有效性")
     p_bt.add_argument(
         "--mode", "-m",
-        choices=["accumulation", "divergence"],
+        choices=["accumulation", "divergence", "fib"],
         default="accumulation",
         help="回测模式 (默认: accumulation)",
     )
@@ -134,6 +134,7 @@ def main(argv: list[str] | None = None) -> None:
         load_config,
         run,
         run_divergence,
+        run_fib,
         run_backtest_cli,
         run_serve,
         run_stats,
@@ -161,6 +162,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.mode == "divergence":
             # CLI 手动扫描只刷数据，不自动下单。下单由 serve 模式的每日 cron 统一负责。
             run_divergence(config, signal_config, top_n=args.top, symbols_override=args.symbols)
+        elif args.mode == "fib":
+            run_fib(config, signal_config, top_n=args.top, symbols_override=args.symbols)
         else:
             run(config, signal_config, top_n=args.top, symbols_override=args.symbols)
 

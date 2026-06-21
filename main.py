@@ -1764,7 +1764,7 @@ def main():
     parser = argparse.ArgumentParser(description="币种形态筛选器（旧命令格式，建议使用子命令：coin scan / coin backtest / ...）")
     # default=None: 让 _build_legacy_argv 区分"用户未传 --mode"与"显式传了"。
     # scan 路径默认补 divergence,backtest 路径默认补 accumulation,保持各自旧行为。
-    parser.add_argument("--mode", choices=["accumulation", "divergence"], default=None)
+    parser.add_argument("--mode", choices=["accumulation", "divergence", "fib"], default=None)
     parser.add_argument("--top", type=int)
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--symbols", nargs="+")
