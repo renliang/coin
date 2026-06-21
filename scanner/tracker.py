@@ -95,6 +95,7 @@ def _get_conn() -> sqlite3.Connection:
         ("current_price",     "REAL"),
         ("unrealized_pnl_pct","REAL"),
         ("price_updated_at",  "TEXT"),
+        ("peak_price",        "REAL"),  # 入场后极值(做多=最高/做空=最低), 跟踪止盈用
     ]
     for col_name, col_type in sr_migrations:
         if col_name not in sr_existing:
@@ -459,6 +460,7 @@ def get_active_signals() -> list[dict]:
                    r.entry_price, r.stop_loss_price, r.take_profit_price,
                    r.lifecycle_state, r.current_price, r.unrealized_pnl_pct,
                    r.price_updated_at, r.entered_at, r.score_breakdown,
+                   r.peak_price,
                    s.scan_time
             FROM scan_results r JOIN scans s ON r.scan_id = s.id
             WHERE r.lifecycle_state IN ('detected', 'entered')
@@ -488,7 +490,7 @@ def update_signal_lifecycle(result_id: int, state: str, **kwargs) -> None:
     try:
         sets = ["lifecycle_state = ?"]
         params: list = [state]
-        for col in ("entered_at", "closed_at", "current_price", "unrealized_pnl_pct", "price_updated_at"):
+        for col in ("entered_at", "closed_at", "current_price", "unrealized_pnl_pct", "price_updated_at", "peak_price"):
             if col in kwargs:
                 sets.append(f"{col} = ?")
                 params.append(kwargs[col])
