@@ -41,10 +41,11 @@ def apply_multipliers(
     pattern_mult: dict | None = None,
     type_mult: dict | None = None,
 ) -> float:
-    """线性加权分 × 形态乘子 × 信号类型乘子；缺省键取 1.0。"""
+    """线性加权分 × 形态乘子 × 信号类型乘子；缺省键取 1.0。
+    结果钳制到 [0, 1]，守住评分区间不变量（乘子可 >1.0，故需上限）。"""
     pm = (pattern_mult or {}).get(pattern, 1.0)
     tm = (type_mult or {}).get(signal_type, 1.0)
-    return base * pm * tm
+    return min(1.0, base * pm * tm)
 
 
 def volume_ratio_score(ratio: float, spike_ratio: float) -> float:

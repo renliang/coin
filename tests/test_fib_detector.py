@@ -213,3 +213,10 @@ def test_apply_multipliers_scales_by_pattern_and_type():
 def test_apply_multipliers_unknown_key_is_one():
     assert apply_multipliers(0.5, "pin", "斐波回调多",
                              pattern_mult={"mss": 0.7}, type_mult={}) == 0.5
+
+
+def test_apply_multipliers_clamps_above_one():
+    # base 0.95 × 1.2 × 1.2 = 1.368 → 钳制到 1.0
+    assert apply_multipliers(0.95, "pin", "斐波回调多",
+                             pattern_mult={"pin": 1.2},
+                             type_mult={"斐波回调多": 1.2}) == 1.0
