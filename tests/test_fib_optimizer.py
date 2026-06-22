@@ -74,6 +74,7 @@ def test_save_load_roundtrip(tmp_path):
     got = load_fib_params(str(path))
     assert got.pattern_mult["pin"] == 1.1
     assert got.min_score == 0.8
+    assert got.type_mult["斐波回调多"] == 0.9
 
 
 def test_load_missing_returns_none(tmp_path):

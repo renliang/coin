@@ -172,7 +172,9 @@ _DEFAULT_FIB_PARAMS_PATH = "scanner/optimize/models/fib_optimized.json"
 
 
 def save_fib_params(p: FibParams, path: str = _DEFAULT_FIB_PARAMS_PATH) -> str:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(asdict(p), f, ensure_ascii=False, indent=2)
     return path
