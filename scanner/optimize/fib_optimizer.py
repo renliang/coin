@@ -22,6 +22,7 @@ from scanner.fib_detector import _fib_score, volume_ratio_score, apply_multiplie
 class _WinRateResult(NamedTuple):
     win_rate: float
     mean_return: float
+    winsor_mean: float
     n_qualified: int
 
 
@@ -38,6 +39,7 @@ class FibParams:
     type_mult: dict
     min_score: float
     train_win_rate: float = 0.0
+    train_mean_return: float = 0.0
     val_win_rate: float = 0.0
     val_mean_return: float = 0.0
     n_qualified: int = 0
@@ -71,6 +73,15 @@ def rescore_hit(features: dict, p: FibParams) -> float:
 
 _PATTERNS = ["pin", "engulfing", "mss"]
 _TYPES = ["斐波回调多", "斐波回调空", "结构突破多", "结构突破空"]
+_WINSOR_CAP = 0.5
+
+
+def _winsor_mean(returns: list[float], cap: float = _WINSOR_CAP) -> float:
+    """收益截断到 [-cap, +cap] 后求均值（抗离群的期望收益）。"""
+    if not returns:
+        return 0.0
+    clipped = [max(-cap, min(cap, r)) for r in returns]
+    return sum(clipped) / len(clipped)
 
 
 def _hit_features(h: BacktestHit) -> dict:
@@ -95,7 +106,8 @@ def _win_rate_for_params(
         return None
     wr = sum(1 for r in quals if r > 0) / len(quals)
     mr = sum(quals) / len(quals)
-    return _WinRateResult(wr, mr, len(quals))
+    wm = _winsor_mean(quals)
+    return _WinRateResult(wr, mr, wm, len(quals))
 
 
 def optimize_fib_params(
@@ -128,16 +140,15 @@ def optimize_fib_params(
         )
 
     def _objective(trial: optuna.Trial) -> float:
-        # 在训练集上优化；验证集仅作无偏检验。直接最大化验证胜率会拟合验证集噪声
-        # （反向过拟合：验证≫训练），故目标取训练胜率，训练≫验证时再施加过拟合惩罚。
+        # 面向赚钱：最大化训练集 winsorized 期望收益；验证集仅作无偏检验。
         p = _params(trial)
         tr_res = _win_rate_for_params(train, p, min_samples)
         if tr_res is None:
             return -1.0
-        objective = tr_res.win_rate
+        objective = tr_res.winsor_mean
         if val:
             val_res = _win_rate_for_params(val, p, min_samples)
-            if val_res is not None and tr_res.win_rate - val_res.win_rate > overfit_penalty:
+            if val_res is not None and tr_res.winsor_mean - val_res.winsor_mean > 0.01:
                 objective *= 0.5
         return objective
 
@@ -162,9 +173,10 @@ def optimize_fib_params(
     tr = _win_rate_for_params(train, p, min_samples)
     va = _win_rate_for_params(val or train, p, min_samples)
     p.train_win_rate = tr.win_rate if tr is not None else 0.0
+    p.train_mean_return = tr.winsor_mean if tr is not None else 0.0
     if va is not None:
         p.val_win_rate = va.win_rate
-        p.val_mean_return = va.mean_return
+        p.val_mean_return = va.winsor_mean
         p.n_qualified = va.n_qualified
     return p
 

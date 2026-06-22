@@ -87,3 +87,32 @@ def test_load_corrupt_returns_none(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json")
     assert load_fib_params(str(bad)) is None
+
+
+# ─── winsorized expected return tests ────────────────────────────────────────
+
+def test_winsor_mean_caps_outliers():
+    from scanner.optimize.fib_optimizer import _winsor_mean
+    vals = [0.05, 0.05, 0.05, 3.0]
+    assert abs(_winsor_mean(vals, cap=0.5) - (0.05 + 0.05 + 0.05 + 0.5) / 4) < 1e-9
+
+
+def test_winrate_result_has_winsor_mean():
+    from scanner.optimize.fib_optimizer import _win_rate_for_params, FibParams
+    hits = [_hit(f"2026-01-{d:02d}", 0.05) for d in range(1, 12)]
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, min_score=0.0)
+    res = _win_rate_for_params(hits, p, min_samples=5)
+    assert res is not None
+    assert hasattr(res, "winsor_mean")
+    assert abs(res.winsor_mean - 0.05) < 1e-9  # 全 +5% → winsor 均值 0.05
+
+
+def test_optimize_maximizes_expectancy():
+    # hi/lo 日期交替，确保训练/验证集各含两类信号；
+    # hi: pin 信号 pa_strength=1.0 → 高分；lo: mss 信号 pa_strength=0.0 → 低分，可被 min_score 过滤。
+    hi = [_hit(f"2026-0{(d % 2) + 1}-{d:02d}", 0.08, pattern="pin",
+               stype="斐波回调空", pa=1.0) for d in range(1, 16)]
+    lo = [_hit(f"2026-0{(d % 2) + 1}-{d + 15:02d}", -0.05, pattern="mss",
+               stype="结构突破多", pa=0.0) for d in range(1, 16)]
+    res = optimize_fib_params(hi + lo, n_trials=60, min_samples=5)
+    assert res.val_mean_return >= 0
