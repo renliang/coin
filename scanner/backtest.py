@@ -283,6 +283,8 @@ def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[Bac
         setup = detect_fib_setup(slice_df, direction=direction, cfg=fib_cfg)
         if not setup.matched:
             return None
+        # 每个 matched FibSetup 都来自 detect_fib_setup 或 _detect_breakout_retrace，
+        # 两条路径的 breakdown 必含 "价格行为" 分项；故 0.0 默认对有效命中不可达，仅为防御。
         comps = {c["name"]: c["score"] for c in setup.breakdown.get("components", [])}
         return True, setup.score, 0, {
             "signal_type": setup.signal_type,
@@ -290,7 +292,7 @@ def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[Bac
             "fib_ratio": setup.fib_ratio,
             "pa_strength": float(comps.get("价格行为", 0.0)),
             "structure_aligned": bool(setup.structure_aligned),
-            "volume_ratio": float(setup.volume_ratio),
+            "volume_ratio": float(setup.volume_ratio),  # 由 _sliding_backtest 提升到 BacktestHit.volume_ratio
         }
 
     return _sliding_backtest(

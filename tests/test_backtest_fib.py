@@ -25,7 +25,7 @@ def _make_fib_klines() -> pd.DataFrame:
     for p in [110.0, 105.0, 102.0, 100.0, 103.0, 106.0]:
         add_bar(p, p + 2, p - 2, p)
 
-    # bars 6-34: zigzag 上涨（每 5 根回调一次，终点约 200）
+    # bars 6-34: 仅提供上行结构（终点约 175）；pivot high 在 bar 35 显式置为 200
     base = 106.0
     for i in range(29):
         p = base - 3.0 if i % 5 == 4 else base + 3.5
@@ -61,6 +61,7 @@ def test_run_fib_backtest_smoke():
         mode="fib",
     )
     assert isinstance(hits, list)
+    assert len(hits) >= 1
 
 
 def test_fib_backtest_hit_records_full_components():
