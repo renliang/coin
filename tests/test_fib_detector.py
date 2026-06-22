@@ -9,7 +9,17 @@ def test_volume_ratio_score_spike_capped_at_one():
 
 def test_volume_ratio_score_dryup_partial():
     s = volume_ratio_score(0.5, spike_ratio=1.2)
-    assert 0.0 <= s < 0.5
+    assert abs(s - (0.5 / 1.2 * 0.5)) < 1e-9
+
+
+def test_volume_ratio_score_at_ceiling_boundary():
+    # ratio = 1.5 × spike_ratio is where the formula first reaches 1.0
+    assert volume_ratio_score(1.8, spike_ratio=1.2) == 1.0
+
+
+def test_volume_ratio_score_just_below_ceiling():
+    s = volume_ratio_score(1.5, spike_ratio=1.2)
+    assert 0.5 <= s < 1.0
 
 
 def test_volume_ratio_score_zero_ratio():
