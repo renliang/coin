@@ -46,12 +46,13 @@ def _hit(date, ret3, pattern="pin", stype="斐波回调多", fib_ratio=0.5,
     )
 
 
-def test_optimize_returns_winrate_in_unit_range():
+def test_optimize_finds_positive_winrate():
     hits = ([_hit(f"2026-01-{d:02d}", 0.05) for d in range(1, 21)]
             + [_hit(f"2026-03-{d:02d}", 0.04) for d in range(1, 21)])
-    res = optimize_fib_params(hits, n_trials=20)
+    res = optimize_fib_params(hits, n_trials=20, min_samples=5)
     assert isinstance(res, FibParams)
-    assert 0.0 <= res.val_win_rate <= 1.0
+    assert res.n_qualified > 0
+    assert res.val_win_rate == 1.0  # 全为正收益，合格集胜率必为 1.0
     for v in list(res.pattern_mult.values()) + list(res.type_mult.values()):
         assert 0.7 <= v <= 1.2
 
@@ -59,5 +60,4 @@ def test_optimize_returns_winrate_in_unit_range():
 def test_degenerate_few_samples_penalized():
     hits = [_hit(f"2026-01-{d:02d}", 0.1) for d in range(1, 6)]
     p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, min_score=0.0)
-    wr = _win_rate_for_params(hits, p, min_samples=30)
-    assert wr == -1.0
+    assert _win_rate_for_params(hits, p, min_samples=30) is None

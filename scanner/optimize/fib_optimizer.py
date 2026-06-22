@@ -11,8 +11,18 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from typing import NamedTuple
 
+import optuna
+
+from scanner.backtest import BacktestHit, split_hits_by_median_date
 from scanner.fib_detector import _fib_score, volume_ratio_score, apply_multipliers
+
+
+class _WinRateResult(NamedTuple):
+    win_rate: float
+    mean_return: float
+    n_qualified: int
 
 
 @dataclass
@@ -59,10 +69,6 @@ def rescore_hit(features: dict, p: FibParams) -> float:
 
 # ─── Optuna optimizer ────────────────────────────────────────────────────────
 
-import optuna  # noqa: E402
-
-from scanner.backtest import BacktestHit, split_hits_by_median_date  # noqa: E402
-
 _PATTERNS = ["pin", "engulfing", "mss"]
 _TYPES = ["斐波回调多", "斐波回调空", "结构突破多", "结构突破空"]
 
@@ -78,24 +84,18 @@ def _win_rate_for_params(
     hits: list[BacktestHit],
     p: FibParams,
     min_samples: int = 30,
-):
-    """用 p 对 hits 重打分，统计通过 min_score 门槛的 3d 胜率。
-
-    若通过门槛的样本数 < min_samples，返回标量 -1.0（退化解惩罚）；
-    否则返回 (win_rate, mean_return) 元组。
-
-    重要：调用方在解包前必须先用 ``== -1.0`` / ``!= -1.0`` 判断返回类型。
-    """
+) -> _WinRateResult | None:
+    """通过 min_score 门槛的 3d 胜率结果；合格样本 < min_samples 返回 None。"""
     quals: list[float] = []
     for h in hits:
         feats = _hit_features(h)
         if rescore_hit(feats, p) >= p.min_score and h.returns.get("3d") is not None:
             quals.append(h.returns["3d"])
     if len(quals) < min_samples:
-        return -1.0
+        return None
     wr = sum(1 for r in quals if r > 0) / len(quals)
     mr = sum(quals) / len(quals)
-    return wr, mr
+    return _WinRateResult(wr, mr, len(quals))
 
 
 def optimize_fib_params(
@@ -107,13 +107,13 @@ def optimize_fib_params(
     """Optuna 贝叶斯搜索最优 FibParams，最大化验证集 3d 胜率。
 
     将 hits 按中位日期分前后两半；前半段用于优化，后半段用于验证。
-    退化解（通过门槛样本 < min_samples）返回 -1.0；
+    退化解（通过门槛样本 < min_samples）返回 None；
     训练/验证胜率差超过 overfit_penalty 时将目标减半。
     """
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     train, val = split_hits_by_median_date(hits)
 
-    def _build_params(trial: optuna.Trial) -> FibParams:
+    def _params(trial: optuna.Trial) -> FibParams:
         return FibParams(
             w_pa=trial.suggest_float("w_pa", 0.05, 0.6),
             w_fib=trial.suggest_float("w_fib", 0.05, 0.6),
@@ -128,18 +128,15 @@ def optimize_fib_params(
         )
 
     def _objective(trial: optuna.Trial) -> float:
-        p = _build_params(trial)
-        val_set = val or train
-        val_res = _win_rate_for_params(val_set, p, min_samples)
-        if val_res == -1.0:
+        p = _params(trial)
+        val_res = _win_rate_for_params(val or train, p, min_samples)
+        if val_res is None:
             return -1.0
-        val_wr, _ = val_res
+        objective = val_res.win_rate
         tr_res = _win_rate_for_params(train, p, min_samples)
-        if tr_res != -1.0:
-            tr_wr, _ = tr_res
-            if tr_wr - val_wr > overfit_penalty:
-                val_wr *= 0.5
-        return val_wr
+        if tr_res is not None and tr_res.win_rate - val_res.win_rate > overfit_penalty:
+            objective *= 0.5
+        return objective
 
     study = optuna.create_study(direction="maximize")
     study.optimize(_objective, n_trials=n_trials)
@@ -161,12 +158,9 @@ def optimize_fib_params(
     # 回填 metadata 字段（FibParams 为 mutable dataclass，允许事后赋值）
     tr = _win_rate_for_params(train, p, min_samples)
     va = _win_rate_for_params(val or train, p, min_samples)
-    p.train_win_rate = tr[0] if tr != -1.0 else 0.0
-    if va != -1.0:
-        p.val_win_rate, p.val_mean_return = va
-        p.n_qualified = sum(
-            1 for h in (val or train)
-            if rescore_hit(_hit_features(h), p) >= p.min_score
-            and h.returns.get("3d") is not None
-        )
+    p.train_win_rate = tr.win_rate if tr is not None else 0.0
+    if va is not None:
+        p.val_win_rate = va.win_rate
+        p.val_mean_return = va.mean_return
+        p.n_qualified = va.n_qualified
     return p
