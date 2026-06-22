@@ -1,6 +1,15 @@
+import pytest
 import pandas as pd
 
 from scanner.fib_detector import FibSetup, _fib_score, _volume_score, detect_fib_setup, volume_ratio_score, apply_multipliers
+
+
+@pytest.fixture(autouse=True)
+def _reset_fib_optimized_cache():
+    import scanner.fib_detector as _fd
+    _fd._clear_optimized_cfg_cache()
+    yield
+    _fd._clear_optimized_cfg_cache()
 
 
 def test_volume_ratio_score_spike_capped_at_one():
@@ -230,6 +239,7 @@ def test_load_optimized_cfg_missing_is_empty(monkeypatch):
     import scanner.fib_detector as fd
     monkeypatch.setattr("scanner.optimize.fib_optimizer.load_fib_params",
                         lambda *a, **k: None)
+    fd._clear_optimized_cfg_cache()
     assert fd._load_optimized_cfg() == {}
 
 
@@ -240,6 +250,7 @@ def test_load_optimized_cfg_maps_params(monkeypatch):
                   {"mss": 0.7}, {"结构突破多": 0.8}, 0.75)
     monkeypatch.setattr("scanner.optimize.fib_optimizer.load_fib_params",
                         lambda *a, **k: p)
+    fd._clear_optimized_cfg_cache()
     cfg = fd._load_optimized_cfg()
     assert cfg["weights"] == {"price_action": 0.4, "fib": 0.2, "volume": 0.2, "structure": 0.2}
     assert cfg["golden_zone"] == [0.45, 0.65]

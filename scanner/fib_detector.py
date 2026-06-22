@@ -98,21 +98,32 @@ def _cfg_get(cfg: dict, key: str) -> object:
     return cfg.get(key, _DEFAULTS[key]) if cfg else _DEFAULTS[key]
 
 
+_OPTIMIZED_CFG: dict | None = None  # None = 尚未加载；进程内文件不变，故可缓存
+
+
 def _load_optimized_cfg() -> dict:
-    """读取 fib_optimized.json，转成 cfg 片段；无则空 dict（回退代码默认）。"""
-    from scanner.optimize.fib_optimizer import load_fib_params
-    p = load_fib_params()
-    if p is None:
-        return {}
-    return {
-        "weights": {"price_action": p.w_pa, "fib": p.w_fib,
-                    "volume": p.w_vol, "structure": p.w_struct},
-        "golden_zone": [p.golden_zone_lo, p.golden_zone_hi],
-        "volume_spike_ratio": p.volume_spike_ratio,
-        "pattern_mult": p.pattern_mult,
-        "type_mult": p.type_mult,
-        "min_score": p.min_score,
-    }
+    """读取 fib_optimized.json，转成 cfg 片段；无则空 dict（回退代码默认）。
+    进程内缓存，避免回测数万次重复读盘。测试用 _clear_optimized_cfg_cache() 重置。"""
+    global _OPTIMIZED_CFG
+    if _OPTIMIZED_CFG is None:
+        from scanner.optimize.fib_optimizer import load_fib_params
+        p = load_fib_params()
+        _OPTIMIZED_CFG = {} if p is None else {
+            "weights": {"price_action": p.w_pa, "fib": p.w_fib,
+                        "volume": p.w_vol, "structure": p.w_struct},
+            "golden_zone": [p.golden_zone_lo, p.golden_zone_hi],
+            "volume_spike_ratio": p.volume_spike_ratio,
+            "pattern_mult": p.pattern_mult,
+            "type_mult": p.type_mult,
+            "min_score": p.min_score,
+        }
+    return _OPTIMIZED_CFG
+
+
+def _clear_optimized_cfg_cache() -> None:
+    """仅测试用：重置缓存，使 monkeypatch 生效。"""
+    global _OPTIMIZED_CFG
+    _OPTIMIZED_CFG = None
 
 
 def detect_fib_setup(
