@@ -690,11 +690,30 @@ def run_fib(
     klines = fetch_klines_batch(symbols, days=90, delay=0.5)
     print(f"       成功获取 {len(klines)} 个交易对的K线")
 
+    # BTC 顺势门：逆势(BTC<EMA)时跳过多单候选。复用 klines 中的 BTC，无则退化不过滤。
+    btc_filter = bool(fib_cfg.get("btc_filter", False))
+    btc_bullish = True
+    if btc_filter:
+        btc_df = klines.get("BTC/USDT")
+        if btc_df is None:
+            btc_df = klines.get("BTCUSDT")
+        btc_ema = int(fib_cfg.get("btc_ema", 50))
+        if btc_df is None or len(btc_df) < btc_ema:
+            print(f"[fib] btc_filter 开启但无 BTC 数据(或不足 {btc_ema} 天)，退化为不过滤")
+        else:
+            bc = btc_df["close"].astype(float)
+            ema_val = float(bc.ewm(span=btc_ema, adjust=False).mean().iloc[-1])
+            btc_bullish = float(bc.iloc[-1]) > ema_val
+            regime = "顺势(BTC>EMA)" if btc_bullish else "逆势(BTC<EMA)"
+            print(f"[fib] BTC EMA({btc_ema}) 状态: {regime}")
+
     print("[3/3] 斐波价格行为检测中...")
     matches = []
     for symbol, df in klines.items():
         setup = detect_fib_setup(df, direction=direction, cfg=fib_cfg)
         if not setup.matched:
+            continue
+        if btc_filter and not btc_bullish and setup.direction == "long":
             continue
         matches.append({
             "symbol": symbol,
