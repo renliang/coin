@@ -26,6 +26,8 @@ fib:
   structure_lookback: 10
   min_score: 0.80
   top_n: 20
+  btc_filter: true               # BTC<EMA 时硬丢 fib 多单（空单不受影响）
+  btc_ema: 50                    # BTC 顺势判定的 EMA 周期
   weights:
     price_action: 0.35
     fib: 0.25
