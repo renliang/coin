@@ -295,13 +295,27 @@ def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[Bac
             "volume_ratio": float(setup.volume_ratio),  # 由 _sliding_backtest 提升到 BacktestHit.volume_ratio
         }
 
-    return _sliding_backtest(
+    hits = _sliding_backtest(
         klines,
         detect_fn=detect,
         dedup_gap=10,
         min_history=40,
         mode_label=MODE_FIB,
     )
+
+    # BTC 顺势门：逆势日(BTC<EMA)硬丢多单，空单不受影响。
+    if not bool(fib_cfg.get("btc_filter", False)):
+        return hits
+    bullish_map = _build_btc_bullish_map(klines, int(fib_cfg.get("btc_ema", 50)))
+    if not bullish_map:
+        return hits  # 无 BTC 数据/不足 EMA 周期，退化为不过滤
+    kept = []
+    for h in hits:
+        is_long = h.extras.get("signal_type", "").endswith("多")
+        if is_long and bullish_map.get(h.detect_date, True) is False:
+            continue
+        kept.append(h)
+    return kept
 
 
 # ─── 顶层入口 ────────────────────────────────────────────────────────────
