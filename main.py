@@ -1077,21 +1077,21 @@ def run_serve(
     hour, minute = map(int, schedule_config.scan_time.split(":"))
 
     def _scan_all_modes() -> list:
-        """跑三模式扫描，返回 divergence signals 列表。下单在外层判断。"""
-        div_signals = []
+        """跑 fib（主）+ divergence（次）扫描，返回 fib signals 列表用于下单。
+
+        fib 为主策略，先跑；divergence 优先级往后，仅扫描入库供晨报展示，不再驱动下单。
+        accumulation（天量回踩/蓄力）已下线，不再扫描。
+        """
+        fib_signals = []
         try:
-            run(config, signal_config)
-        except Exception as e:
-            logger.error("accumulation 扫描异常: %s", e)
-        try:
-            div_signals = run_divergence(config, signal_config)
-        except Exception as e:
-            logger.error("divergence 扫描异常: %s", e)
-        try:
-            run_fib(config, signal_config)
+            fib_signals = run_fib(config, signal_config)
         except Exception as e:
             logger.error("fib 扫描异常: %s", e)
-        return div_signals or []
+        try:
+            run_divergence(config, signal_config)
+        except Exception as e:
+            logger.error("divergence 扫描异常: %s", e)
+        return fib_signals or []
 
     def _generate_digest_safe() -> None:
         """扫描后生成晨报。失败不影响主流程。"""
@@ -1122,20 +1122,20 @@ def run_serve(
 
     def startup_scan():
         """容器启动立即跑：只刷数据，不下单（避免每次重启重复挂单）。"""
-        logger.info("=== 启动扫描开始（accumulation + divergence + fib，仅刷数据不下单）===")
+        logger.info("=== 启动扫描开始（fib + divergence，仅刷数据不下单）===")
         _scan_all_modes()
         _generate_digest_safe()
         logger.info("=== 启动扫描结束 ===")
 
     def daily_scan():
-        """每天 cron 触发：扫描 + 背离 top N 下单（N=max_positions） + 晨报。"""
-        logger.info("=== 定时扫描开始（accumulation + divergence + fib + 下单 + 晨报）===")
-        div_signals = _scan_all_modes()
+        """每天 cron 触发：扫描 + fib top N 下单（N=max_positions） + 晨报。"""
+        logger.info("=== 定时扫描开始（fib + divergence + 下单 + 晨报）===")
+        fib_signals = _scan_all_modes()
 
-        if div_signals and trading_config.enabled:
+        if fib_signals and trading_config.enabled:
             top_n = trading_config.daily_top_n or trading_config.max_positions
-            top_signals = sorted(div_signals, key=lambda s: s.score, reverse=True)[:top_n]
-            logger.info("背离信号 %d 个，挂单 top %d (按 score 排序)", len(div_signals), len(top_signals))
+            top_signals = sorted(fib_signals, key=lambda s: s.score, reverse=True)[:top_n]
+            logger.info("fib 信号 %d 个，挂单 top %d (按 score 排序)", len(fib_signals), len(top_signals))
             execute_trading_pipeline(top_signals, trading_config)
         elif not trading_config.enabled:
             logger.info("trading.enabled=false，仅扫描不下单")
@@ -1239,6 +1239,7 @@ def run_optimize_cli(
     signal_config: SignalConfig,
     days: int = 180,
     symbols_override: list[str] | None = None,
+    mode: str = "accumulation",
 ) -> None:
     """运行 Optuna 参数优化，基于回测数据搜索最优参数后写入 config.yaml。"""
     from scanner.backtest import run_backtest, compute_stats, format_stats
@@ -1260,6 +1261,30 @@ def run_optimize_cli(
     print(f"[optimize] 拉取 {days} 天K线数据...")
     klines = fetch_klines_batch(symbols, days=days, delay=0.5)
     print(f"[optimize] 成功获取 {len(klines)} 个交易对的K线")
+
+    # fib 模式分支
+    if mode == "fib":
+        from scanner.backtest import run_backtest, MODE_FIB, compute_stats, format_stats
+        from scanner.optimize.fib_optimizer import optimize_fib_params, save_fib_params
+        hits = run_backtest(klines, config, mode=MODE_FIB)
+        print(f"[optimize] fib 总命中 {len(hits)} 次形态")
+        if not hits:
+            print("[optimize] 无 fib 命中，退出。")
+            return
+        print(f"\n[optimize] fib 基准回测:\n{format_stats(compute_stats(hits))}")
+        print("\n[optimize] 开始 fib Optuna 搜索（n_trials=200）...")
+        p = optimize_fib_params(hits, n_trials=200)
+        path = save_fib_params(p)
+        print("\n[optimize] ===== fib 最优参数 =====")
+        print(f"  权重 pa/fib/vol/struct = {p.w_pa:.3f}/{p.w_fib:.3f}/{p.w_vol:.3f}/{p.w_struct:.3f}")
+        print(f"  黄金区 = [{p.golden_zone_lo:.3f}, {p.golden_zone_hi:.3f}]  量比阈值 = {p.volume_spike_ratio:.2f}")
+        print(f"  形态乘子 = {p.pattern_mult}")
+        print(f"  类型乘子 = {p.type_mult}")
+        print(f"  min_score = {p.min_score:.3f}")
+        print(f"  训练胜率 = {p.train_win_rate:.1%}  验证胜率 = {p.val_win_rate:.1%}"
+              f"  验证平均收益 = {p.val_mean_return:+.2%}  合格样本 = {p.n_qualified}")
+        print(f"\n[optimize] 已写入 {path}")
+        return
 
     # 2. 回测
     print("[optimize] 运行回测（滑动窗口）...")
@@ -1342,8 +1367,23 @@ def run_retrain_cli() -> None:
         print("[retrain] 请先运行扫描积累信号，待 return_7d 回填后再重训练。")
 
 
-def run_optimize_report_cli() -> None:
+def run_optimize_report_cli(mode: str = "accumulation") -> None:
     """查看当前最优参数和模型表现。"""
+    if mode == "fib":
+        from scanner.optimize.fib_optimizer import load_fib_params
+        p = load_fib_params()
+        if p is None:
+            print("[optimize] 尚未运行过 optimize run --mode fib，无 fib_optimized.json。")
+            return
+        print("===== fib 最优参数 =====")
+        print(f"  权重 pa/fib/vol/struct = {p.w_pa:.3f}/{p.w_fib:.3f}/{p.w_vol:.3f}/{p.w_struct:.3f}")
+        print(f"  黄金区 = [{p.golden_zone_lo:.3f}, {p.golden_zone_hi:.3f}]")
+        print(f"  量比阈值 = {p.volume_spike_ratio:.2f}  min_score = {p.min_score:.3f}")
+        print(f"  形态乘子 = {p.pattern_mult}")
+        print(f"  类型乘子 = {p.type_mult}")
+        print(f"  验证胜率 = {p.val_win_rate:.1%}  验证平均收益 = {p.val_mean_return:+.2%}")
+        return
+
     from scanner.optimize.ml_filter import load_latest_model
 
     cfg_path = "config.yaml"

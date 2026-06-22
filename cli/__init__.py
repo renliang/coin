@@ -15,12 +15,12 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command")
 
     # ── scan ──────────────────────────────────────────────
-    p_scan = sub.add_parser("scan", help="扫描信号（蓄力/背离）")
+    p_scan = sub.add_parser("scan", help="扫描信号（斐波/背离）")
     p_scan.add_argument(
         "--mode", "-m",
         choices=["accumulation", "divergence", "fib"],
-        default="divergence",
-        help="扫描模式 (默认: divergence)",
+        default="fib",
+        help="扫描模式 (默认: fib)",
     )
     p_scan.add_argument("--top", type=int, help="输出前 N 个结果")
     p_scan.add_argument("--symbols", nargs="+", help="直接指定交易对")
@@ -31,8 +31,8 @@ def main(argv: list[str] | None = None) -> None:
     p_bt.add_argument(
         "--mode", "-m",
         choices=["accumulation", "divergence", "fib"],
-        default="accumulation",
-        help="回测模式 (默认: accumulation)",
+        default="fib",
+        help="回测模式 (默认: fib)",
     )
     p_bt.add_argument("--days", type=int, default=180, help="历史 K 线天数 (默认 180)")
     p_bt.add_argument("--symbols", nargs="+", help="直接指定交易对")
@@ -71,6 +71,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_opt.add_argument("--days", type=int, default=180, help="回测历史天数")
     p_opt.add_argument("--symbols", nargs="+", help="直接指定交易对")
+    p_opt.add_argument("--mode", default="accumulation",
+                       choices=["accumulation", "fib"], help="优化哪个模式 (默认: accumulation)")
 
     # ── retrain ───────────────────────────────────────────
     sub.add_parser("retrain", help="收集反馈 + 重训练 ML 模型")
@@ -202,9 +204,10 @@ def main(argv: list[str] | None = None) -> None:
 
     elif args.command == "optimize":
         if args.action == "report":
-            run_optimize_report_cli()
+            run_optimize_report_cli(mode=args.mode)
         else:
-            run_optimize_cli(config, signal_config, days=args.days, symbols_override=args.symbols)
+            run_optimize_cli(config, signal_config, days=args.days,
+                             symbols_override=args.symbols, mode=args.mode)
 
     elif args.command == "retrain":
         run_retrain_cli()
