@@ -128,14 +128,17 @@ def optimize_fib_params(
         )
 
     def _objective(trial: optuna.Trial) -> float:
+        # 在训练集上优化；验证集仅作无偏检验。直接最大化验证胜率会拟合验证集噪声
+        # （反向过拟合：验证≫训练），故目标取训练胜率，训练≫验证时再施加过拟合惩罚。
         p = _params(trial)
-        val_res = _win_rate_for_params(val or train, p, min_samples)
-        if val_res is None:
-            return -1.0
-        objective = val_res.win_rate
         tr_res = _win_rate_for_params(train, p, min_samples)
-        if tr_res is not None and tr_res.win_rate - val_res.win_rate > overfit_penalty:
-            objective *= 0.5
+        if tr_res is None:
+            return -1.0
+        objective = tr_res.win_rate
+        if val:
+            val_res = _win_rate_for_params(val, p, min_samples)
+            if val_res is not None and tr_res.win_rate - val_res.win_rate > overfit_penalty:
+                objective *= 0.5
         return objective
 
     study = optuna.create_study(direction="maximize")
