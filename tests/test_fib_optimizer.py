@@ -1,4 +1,5 @@
-from scanner.optimize.fib_optimizer import FibParams, rescore_hit
+from scanner.backtest import BacktestHit, MODE_FIB
+from scanner.optimize.fib_optimizer import optimize_fib_params, _win_rate_for_params, FibParams, rescore_hit
 
 
 def _feat(pattern="pin", signal_type="斐波回调多", fib_ratio=0.5,
@@ -31,3 +32,32 @@ def test_rescore_applies_multipliers():
     expected = min(1.0, base * 0.7 * 0.8)
     s = rescore_hit(_feat(pattern="mss", signal_type="结构突破多", structure_aligned=False), p)
     assert abs(s - expected) < 1e-9
+
+
+# ─── optimize_fib_params / _win_rate_for_params tests ───────────────────────
+
+def _hit(date, ret3, pattern="pin", stype="斐波回调多", fib_ratio=0.5,
+         pa=1.0, vol=1.5, struct=True):
+    return BacktestHit(
+        symbol="X/USDT", detect_date=date, window_days=0, drop_pct=0.0,
+        volume_ratio=vol, score=0.9, returns={"3d": ret3}, mode=MODE_FIB,
+        extras={"pattern": pattern, "signal_type": stype, "fib_ratio": fib_ratio,
+                "pa_strength": pa, "structure_aligned": struct, "volume_ratio": vol},
+    )
+
+
+def test_optimize_returns_winrate_in_unit_range():
+    hits = ([_hit(f"2026-01-{d:02d}", 0.05) for d in range(1, 21)]
+            + [_hit(f"2026-03-{d:02d}", 0.04) for d in range(1, 21)])
+    res = optimize_fib_params(hits, n_trials=20)
+    assert isinstance(res, FibParams)
+    assert 0.0 <= res.val_win_rate <= 1.0
+    for v in list(res.pattern_mult.values()) + list(res.type_mult.values()):
+        assert 0.7 <= v <= 1.2
+
+
+def test_degenerate_few_samples_penalized():
+    hits = [_hit(f"2026-01-{d:02d}", 0.1) for d in range(1, 6)]
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, min_score=0.0)
+    wr = _win_rate_for_params(hits, p, min_samples=30)
+    assert wr == -1.0
