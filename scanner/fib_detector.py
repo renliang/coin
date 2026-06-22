@@ -98,6 +98,23 @@ def _cfg_get(cfg: dict, key: str) -> object:
     return cfg.get(key, _DEFAULTS[key]) if cfg else _DEFAULTS[key]
 
 
+def _load_optimized_cfg() -> dict:
+    """读取 fib_optimized.json，转成 cfg 片段；无则空 dict（回退代码默认）。"""
+    from scanner.optimize.fib_optimizer import load_fib_params
+    p = load_fib_params()
+    if p is None:
+        return {}
+    return {
+        "weights": {"price_action": p.w_pa, "fib": p.w_fib,
+                    "volume": p.w_vol, "structure": p.w_struct},
+        "golden_zone": [p.golden_zone_lo, p.golden_zone_hi],
+        "volume_spike_ratio": p.volume_spike_ratio,
+        "pattern_mult": p.pattern_mult,
+        "type_mult": p.type_mult,
+        "min_score": p.min_score,
+    }
+
+
 def detect_fib_setup(
     df: pd.DataFrame,
     direction: str = "both",
@@ -107,7 +124,7 @@ def detect_fib_setup(
     价格行为(pin/engulfing)+成交量=信号；斐波回调位=入场点。
     direction: both | long_only | short_only。
     """
-    cfg = cfg or {}
+    cfg = {**_load_optimized_cfg(), **(cfg or {})}
     if direction not in {"both", "long_only", "short_only"}:
         raise ValueError(f"direction must be both/long_only/short_only, got {direction!r}")
     leg = find_swing_leg(

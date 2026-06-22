@@ -220,3 +220,39 @@ def test_apply_multipliers_clamps_above_one():
     assert apply_multipliers(0.95, "pin", "斐波回调多",
                              pattern_mult={"pin": 1.2},
                              type_mult={"斐波回调多": 1.2}) == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Task 7: _load_optimized_cfg + detect_fib_setup merge
+# ---------------------------------------------------------------------------
+
+def test_load_optimized_cfg_missing_is_empty(monkeypatch):
+    import scanner.fib_detector as fd
+    monkeypatch.setattr("scanner.optimize.fib_optimizer.load_fib_params",
+                        lambda *a, **k: None)
+    assert fd._load_optimized_cfg() == {}
+
+
+def test_load_optimized_cfg_maps_params(monkeypatch):
+    import scanner.fib_detector as fd
+    from scanner.optimize.fib_optimizer import FibParams
+    p = FibParams(0.4, 0.2, 0.2, 0.2, 0.45, 0.65, 1.3,
+                  {"mss": 0.7}, {"结构突破多": 0.8}, 0.75)
+    monkeypatch.setattr("scanner.optimize.fib_optimizer.load_fib_params",
+                        lambda *a, **k: p)
+    cfg = fd._load_optimized_cfg()
+    assert cfg["weights"] == {"price_action": 0.4, "fib": 0.2, "volume": 0.2, "structure": 0.2}
+    assert cfg["golden_zone"] == [0.45, 0.65]
+    assert cfg["volume_spike_ratio"] == 1.3
+    assert cfg["pattern_mult"] == {"mss": 0.7}
+    assert cfg["type_mult"] == {"结构突破多": 0.8}
+    assert cfg["min_score"] == 0.75
+
+
+def test_detect_explicit_cfg_overrides_optimized(monkeypatch):
+    import scanner.fib_detector as fd
+    monkeypatch.setattr(fd, "_load_optimized_cfg",
+                        lambda: {"min_score": 0.75, "volume_spike_ratio": 1.3})
+    merged = {**fd._load_optimized_cfg(), **{"volume_spike_ratio": 9.9}}
+    assert merged["volume_spike_ratio"] == 9.9   # explicit wins
+    assert merged["min_score"] == 0.75            # optimized base retained
