@@ -34,6 +34,19 @@ def _fib_score(ratio: float, golden_zone: tuple[float, float]) -> float:
     return max(0.4, 1.0 - dist * 1.5)
 
 
+def apply_multipliers(
+    base: float,
+    pattern: str,
+    signal_type: str,
+    pattern_mult: dict | None = None,
+    type_mult: dict | None = None,
+) -> float:
+    """线性加权分 × 形态乘子 × 信号类型乘子；缺省键取 1.0。"""
+    pm = (pattern_mult or {}).get(pattern, 1.0)
+    tm = (type_mult or {}).get(signal_type, 1.0)
+    return base * pm * tm
+
+
 def volume_ratio_score(ratio: float, spike_ratio: float) -> float:
     """纯量比打分：放量(ratio>=spike_ratio)从 0.5 起升，达 1.5×spike_ratio 记 1.0；
     缩量(ratio<spike_ratio)给部分分(<0.5)。"""
@@ -75,6 +88,8 @@ _DEFAULTS = MappingProxyType({
     "volume_avg_period": 20,
     "structure_lookback": 10,
     "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15},
+    "pattern_mult": {},
+    "type_mult": {},
 })
 
 
@@ -142,13 +157,18 @@ def detect_fib_setup(
     structure_aligned = mss.matched and mss.direction == want
     struct_score = 1.0 if structure_aligned else 0.5
 
+    signal_type = "斐波回调多" if cand_dir == "long" else "斐波回调空"
     w = {**_DEFAULTS["weights"], **_cfg_get(cfg, "weights")}
     fib_sub = _fib_score(fib_ratio, tuple(_cfg_get(cfg, "golden_zone")))
-    score = round(
+    base = (
         w["price_action"] * pa_strength
         + w["fib"] * fib_sub
         + w["volume"] * vol_score
-        + w["structure"] * struct_score,
+        + w["structure"] * struct_score
+    )
+    score = round(
+        apply_multipliers(base, pattern, signal_type,
+                          _cfg_get(cfg, "pattern_mult"), _cfg_get(cfg, "type_mult")),
         4,
     )
 
@@ -160,11 +180,9 @@ def detect_fib_setup(
     if cand_dir == "long":
         stop = min(last_low, leg.low) - 0.3 * atr
         take = leg.high
-        signal_type = "斐波回调多"
     else:
         stop = max(last_high, leg.high) + 0.3 * atr
         take = leg.low
-        signal_type = "斐波回调空"
 
     breakdown = {
         "mode": "fib",
@@ -217,13 +235,18 @@ def _detect_breakout_retrace(df, leg, fib, hit, cand_dir, direction, cfg) -> Fib
     vol_ratio, vol_score = _volume_score(
         df, _cfg_get(cfg, "volume_avg_period"), _cfg_get(cfg, "volume_spike_ratio"),
     )
+    signal_type = "结构突破多" if cand_dir == "long" else "结构突破空"
     w = {**_DEFAULTS["weights"], **_cfg_get(cfg, "weights")}
     fib_sub = _fib_score(fib_ratio, tuple(_cfg_get(cfg, "golden_zone")))
     pa_strength = 0.7  # 结构突破本身作为价格行为信号的基准强度
     struct_score = 1.0
-    score = round(
+    base = (
         w["price_action"] * pa_strength + w["fib"] * fib_sub
-        + w["volume"] * vol_score + w["structure"] * struct_score,
+        + w["volume"] * vol_score + w["structure"] * struct_score
+    )
+    score = round(
+        apply_multipliers(base, "mss", signal_type,
+                          _cfg_get(cfg, "pattern_mult"), _cfg_get(cfg, "type_mult")),
         4,
     )
     atr = calculate_atr(df, period=14)
@@ -232,11 +255,9 @@ def _detect_breakout_retrace(df, leg, fib, hit, cand_dir, direction, cfg) -> Fib
     if cand_dir == "long":
         stop = leg.low - 0.3 * atr
         take = fib.extensions.get(1.272, leg.high)
-        signal_type = "结构突破多"
     else:
         stop = leg.high + 0.3 * atr
         take = fib.extensions.get(1.272, leg.low)
-        signal_type = "结构突破空"
     breakdown = {
         "mode": "fib", "setup": "breakout",
         "components": [

@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scanner.fib_detector import FibSetup, _fib_score, _volume_score, detect_fib_setup, volume_ratio_score
+from scanner.fib_detector import FibSetup, _fib_score, _volume_score, detect_fib_setup, volume_ratio_score, apply_multipliers
 
 
 def test_volume_ratio_score_spike_capped_at_one():
@@ -197,3 +197,19 @@ def test_detect_breakout_retrace_long():
     assert setup.matched is True
     assert setup.signal_type == "结构突破多"
     assert setup.entry_price > 0
+
+
+def test_apply_multipliers_default_is_identity():
+    assert apply_multipliers(0.8, "pin", "斐波回调多", {}, {}) == 0.8
+
+
+def test_apply_multipliers_scales_by_pattern_and_type():
+    got = apply_multipliers(1.0, "mss", "结构突破多",
+                            pattern_mult={"mss": 0.7},
+                            type_mult={"结构突破多": 0.8})
+    assert abs(got - 0.56) < 1e-9
+
+
+def test_apply_multipliers_unknown_key_is_one():
+    assert apply_multipliers(0.5, "pin", "斐波回调多",
+                             pattern_mult={"mss": 0.7}, type_mult={}) == 0.5
