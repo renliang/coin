@@ -15,4 +15,5 @@ tests/
 docs/
 .pytest_cache/
 .playwright-mcp/
-scanner/optimize/models/
+scanner/optimize/models/*
+!scanner/optimize/models/fib_optimized.json
