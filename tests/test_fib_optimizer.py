@@ -61,3 +61,28 @@ def test_degenerate_few_samples_penalized():
     hits = [_hit(f"2026-01-{d:02d}", 0.1) for d in range(1, 6)]
     p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, min_score=0.0)
     assert _win_rate_for_params(hits, p, min_samples=30) is None
+
+
+# ─── JSON persistence tests ──────────────────────────────────────────────────
+
+def test_save_load_roundtrip(tmp_path):
+    from scanner.optimize.fib_optimizer import save_fib_params, load_fib_params, FibParams
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2,
+                  {"pin": 1.1}, {"斐波回调多": 0.9}, 0.8)
+    path = tmp_path / "fib_optimized.json"
+    save_fib_params(p, str(path))
+    got = load_fib_params(str(path))
+    assert got.pattern_mult["pin"] == 1.1
+    assert got.min_score == 0.8
+
+
+def test_load_missing_returns_none(tmp_path):
+    from scanner.optimize.fib_optimizer import load_fib_params
+    assert load_fib_params(str(tmp_path / "nope.json")) is None
+
+
+def test_load_corrupt_returns_none(tmp_path):
+    from scanner.optimize.fib_optimizer import load_fib_params
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert load_fib_params(str(bad)) is None

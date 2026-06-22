@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import NamedTuple
 
 import optuna
@@ -164,3 +164,25 @@ def optimize_fib_params(
         p.val_mean_return = va.mean_return
         p.n_qualified = va.n_qualified
     return p
+
+
+# ─── JSON persistence ─────────────────────────────────────────────────────────
+
+_DEFAULT_FIB_PARAMS_PATH = "scanner/optimize/models/fib_optimized.json"
+
+
+def save_fib_params(p: FibParams, path: str = _DEFAULT_FIB_PARAMS_PATH) -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(asdict(p), f, ensure_ascii=False, indent=2)
+    return path
+
+
+def load_fib_params(path: str = _DEFAULT_FIB_PARAMS_PATH) -> FibParams | None:
+    """读取失败/不存在/损坏一律返回 None（调用方回退默认）。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return FibParams(**d)
+    except (FileNotFoundError, json.JSONDecodeError, TypeError):
+        return None
