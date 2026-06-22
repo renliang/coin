@@ -283,10 +283,14 @@ def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[Bac
         setup = detect_fib_setup(slice_df, direction=direction, cfg=fib_cfg)
         if not setup.matched:
             return None
+        comps = {c["name"]: c["score"] for c in setup.breakdown.get("components", [])}
         return True, setup.score, 0, {
             "signal_type": setup.signal_type,
             "pattern": setup.pattern,
             "fib_ratio": setup.fib_ratio,
+            "pa_strength": float(comps.get("价格行为", 0.0)),
+            "structure_aligned": bool(setup.structure_aligned),
+            "volume_ratio": float(setup.volume_ratio),
         }
 
     return _sliding_backtest(
