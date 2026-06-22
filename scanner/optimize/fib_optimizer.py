@@ -3,7 +3,7 @@
 导出:
     FibParams           — 评分参数 dataclass
     rescore_hit         — 用候选参数对一个 hit 的存储分项离线重打分
-    optimize_fib_params — 主入口：Optuna 搜索最优参数（验证集 3d 胜率）
+    optimize_fib_params — 主入口：Optuna 搜索最优参数（训练集 winsorized 期望收益）
     save_fib_params / load_fib_params — JSON 持久化
 """
 from __future__ import annotations
@@ -113,14 +113,14 @@ def _win_rate_for_params(
 def optimize_fib_params(
     hits: list[BacktestHit],
     n_trials: int = 200,
-    overfit_penalty: float = 0.15,
+    overfit_penalty: float = 0.01,
     min_samples: int = 30,
 ) -> FibParams:
-    """Optuna 贝叶斯搜索最优 FibParams，最大化验证集 3d 胜率。
+    """Optuna 贝叶斯搜索最优 FibParams，最大化训练集 winsorized 3d 期望收益。
 
-    将 hits 按中位日期分前后两半；前半段用于优化，后半段用于验证。
-    退化解（通过门槛样本 < min_samples）返回 None；
-    训练/验证胜率差超过 overfit_penalty 时将目标减半。
+    将 hits 按中位日期分前后两半；前半段用于优化，后半段作无偏验证。
+    退化解（通过门槛样本 < min_samples）目标判 -1.0；
+    训练集期望 − 验证集期望 > overfit_penalty 时将目标减半（过拟合惩罚）。
     """
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     train, val = split_hits_by_median_date(hits)
@@ -148,7 +148,7 @@ def optimize_fib_params(
         objective = tr_res.winsor_mean
         if val:
             val_res = _win_rate_for_params(val, p, min_samples)
-            if val_res is not None and tr_res.winsor_mean - val_res.winsor_mean > 0.01:
+            if val_res is not None and tr_res.winsor_mean - val_res.winsor_mean > overfit_penalty:
                 objective *= 0.5
         return objective
 
