@@ -34,11 +34,18 @@ def _fib_score(ratio: float, golden_zone: tuple[float, float]) -> float:
     return max(0.4, 1.0 - dist * 1.5)
 
 
+def volume_ratio_score(ratio: float, spike_ratio: float) -> float:
+    """纯量比打分：放量(ratio>=spike_ratio)从 0.5 起升，达 1.5×spike_ratio 记 1.0；
+    缩量(ratio<spike_ratio)给部分分(<0.5)。"""
+    if spike_ratio <= 0:
+        return 0.0
+    if ratio >= spike_ratio:
+        return min(1.0, 0.5 + 0.5 * (ratio - spike_ratio) / (spike_ratio * 0.5))
+    return max(0.0, ratio / spike_ratio) * 0.5
+
+
 def _volume_score(df: pd.DataFrame, period: int, spike_ratio: float) -> tuple[float, float]:
-    """返回 (ratio, score)。ratio = 末根量 / 前 period 根均量。
-    放量(ratio>=spike_ratio)从 0.5 起连续上升，达 1.5×spike_ratio 时记 1.0；
-    缩量(ratio<spike_ratio)给部分分(<0.5)。
-    """
+    """返回 (ratio, score)。ratio = 末根量 / 前 period 根均量。"""
     if period <= 0:
         return 0.0, 0.0
     vols = df["volume"].astype(float)
@@ -49,11 +56,7 @@ def _volume_score(df: pd.DataFrame, period: int, spike_ratio: float) -> tuple[fl
     if avg <= 0:
         return 0.0, 0.0
     ratio = last / avg
-    if ratio >= spike_ratio:
-        score = min(1.0, 0.5 + 0.5 * (ratio - spike_ratio) / (spike_ratio * 0.5))
-    else:
-        score = max(0.0, ratio / spike_ratio) * 0.5
-    return ratio, score
+    return ratio, volume_ratio_score(ratio, spike_ratio)
 
 
 def _no_match() -> FibSetup:

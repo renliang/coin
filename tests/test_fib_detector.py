@@ -1,6 +1,19 @@
 import pandas as pd
 
-from scanner.fib_detector import FibSetup, _fib_score, _volume_score, detect_fib_setup
+from scanner.fib_detector import FibSetup, _fib_score, _volume_score, detect_fib_setup, volume_ratio_score
+
+
+def test_volume_ratio_score_spike_capped_at_one():
+    assert volume_ratio_score(3.0, spike_ratio=1.2) == 1.0
+
+
+def test_volume_ratio_score_dryup_partial():
+    s = volume_ratio_score(0.5, spike_ratio=1.2)
+    assert 0.0 <= s < 0.5
+
+
+def test_volume_ratio_score_zero_ratio():
+    assert volume_ratio_score(0.0, spike_ratio=1.2) == 0.0
 
 
 def test_fib_score_golden_zone_is_max():
