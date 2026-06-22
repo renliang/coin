@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass
 
 from scanner.fib_detector import _fib_score, volume_ratio_score, apply_multipliers
 
@@ -43,6 +43,8 @@ def _feat_get(hit: dict, key: str, default=0.0):
 
 def rescore_hit(features: dict, p: FibParams) -> float:
     """用候选参数重算单个 hit 的分数。features 为 extras 风格 dict。"""
+    # 注意：_feat_get 处理原始 hit dict（extras + 顶层两层）；
+    # rescore_hit 接收的是已展平的 feature dict，故直接用 .get。
     fib_sub = _fib_score(float(features.get("fib_ratio", 0.0)),
                          (p.golden_zone_lo, p.golden_zone_hi))
     vol_score = volume_ratio_score(float(features.get("volume_ratio", 0.0)),
