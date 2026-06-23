@@ -110,17 +110,48 @@ def _win_rate_for_params(
     return _WinRateResult(wr, mr, wm, len(quals))
 
 
+def is_healthy(p: FibParams, min_samples: int = 30) -> bool:
+    """验收闸门（守卫C）：参数是否有可信的样本外表现。
+
+    不及格条件：验证集合格样本 < min_samples，或验证集 winsorized 期望收益 <= 0。
+    实盘加载与 CLI 存盘都用它拦截过拟合废参，回退代码默认。
+    """
+    return p.n_qualified >= min_samples and p.val_mean_return > 0
+
+
+def _score_params(
+    train: list[BacktestHit],
+    val: list[BacktestHit],
+    p: FibParams,
+    min_samples: int = 30,
+) -> float:
+    """Optuna 目标：训练/验证两段 winsorized 期望收益的较小者（守卫A+B）。
+
+    守卫A：存在验证集但其合格样本不足（_win_rate_for_params 返回 None）时判 -1.0，
+           即「卡死验证集」是最差解而非免罚——堵死靠抬高 min_score 饿死 holdout 的作弊路径。
+    守卫B：返回 min(训练, 验证)，训练集高分无法掩盖验证集弱表现，消除只刷训练集的激励。
+    无验证集（hits < 2 无法切分）时退化为仅训练集。
+    """
+    tr = _win_rate_for_params(train, p, min_samples)
+    if tr is None:
+        return -1.0
+    if not val:
+        return tr.winsor_mean
+    va = _win_rate_for_params(val, p, min_samples)
+    if va is None:
+        return -1.0
+    return min(tr.winsor_mean, va.winsor_mean)
+
+
 def optimize_fib_params(
     hits: list[BacktestHit],
     n_trials: int = 200,
-    overfit_penalty: float = 0.01,
     min_samples: int = 30,
 ) -> FibParams:
-    """Optuna 贝叶斯搜索最优 FibParams，最大化训练集 winsorized 3d 期望收益。
+    """Optuna 贝叶斯搜索最优 FibParams，最大化「训练/验证较小者」的 winsorized 3d 期望收益。
 
-    将 hits 按中位日期分前后两半；前半段用于优化，后半段作无偏验证。
-    退化解（通过门槛样本 < min_samples）目标判 -1.0；
-    训练集期望 − 验证集期望 > overfit_penalty 时将目标减半（过拟合惩罚）。
+    将 hits 按中位日期分前后两半；前半段优化，后半段作无偏验证。
+    目标见 _score_params（守卫A+B）。返回的参数需再经 is_healthy 验收（守卫C）方可上线。
     """
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     train, val = split_hits_by_median_date(hits)
@@ -140,17 +171,7 @@ def optimize_fib_params(
         )
 
     def _objective(trial: optuna.Trial) -> float:
-        # 面向赚钱：最大化训练集 winsorized 期望收益；验证集仅作无偏检验。
-        p = _params(trial)
-        tr_res = _win_rate_for_params(train, p, min_samples)
-        if tr_res is None:
-            return -1.0
-        objective = tr_res.winsor_mean
-        if val:
-            val_res = _win_rate_for_params(val, p, min_samples)
-            if val_res is not None and tr_res.winsor_mean - val_res.winsor_mean > overfit_penalty:
-                objective *= 0.5
-        return objective
+        return _score_params(train, val, _params(trial), min_samples)
 
     study = optuna.create_study(direction="maximize")
     study.optimize(_objective, n_trials=n_trials)

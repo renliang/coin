@@ -1284,7 +1284,8 @@ def run_optimize_cli(
     # fib 模式分支
     if mode == "fib":
         from scanner.backtest import run_backtest, MODE_FIB, compute_stats, format_stats
-        from scanner.optimize.fib_optimizer import optimize_fib_params, save_fib_params
+        from scanner.optimize.fib_optimizer import (
+            optimize_fib_params, save_fib_params, is_healthy)
         hits = run_backtest(klines, config, mode=MODE_FIB)
         print(f"[optimize] fib 总命中 {len(hits)} 次形态")
         if not hits:
@@ -1293,7 +1294,6 @@ def run_optimize_cli(
         print(f"\n[optimize] fib 基准回测:\n{format_stats(compute_stats(hits))}")
         print("\n[optimize] 开始 fib Optuna 搜索（n_trials=200）...")
         p = optimize_fib_params(hits, n_trials=200)
-        path = save_fib_params(p)
         print("\n[optimize] ===== fib 最优参数 =====")
         print(f"  权重 pa/fib/vol/struct = {p.w_pa:.3f}/{p.w_fib:.3f}/{p.w_vol:.3f}/{p.w_struct:.3f}")
         print(f"  黄金区 = [{p.golden_zone_lo:.3f}, {p.golden_zone_hi:.3f}]  量比阈值 = {p.volume_spike_ratio:.2f}")
@@ -1302,7 +1302,13 @@ def run_optimize_cli(
         print(f"  min_score = {p.min_score:.3f}")
         print(f"  训练胜率 = {p.train_win_rate:.1%}  验证胜率 = {p.val_win_rate:.1%}"
               f"  验证平均收益 = {p.val_mean_return:+.2%}  合格样本 = {p.n_qualified}")
-        print(f"\n[optimize] 已写入 {path}")
+        if not is_healthy(p):
+            print("\n[optimize] ⚠ 验证集不达标（合格样本不足或样本外期望收益<=0），"
+                  "判为过拟合，拒绝写入，保留现有参数/回退默认。")
+            print("[optimize] 建议：拉长回测窗口（--days 更大）攒够样本后重跑。")
+            return
+        path = save_fib_params(p)
+        print(f"\n[optimize] 验收通过，已写入 {path}")
         return
 
     # 2. 回测

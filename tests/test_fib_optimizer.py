@@ -107,6 +107,47 @@ def test_winrate_result_has_winsor_mean():
     assert abs(res.winsor_mean - 0.05) < 1e-9  # 全 +5% → winsor 均值 0.05
 
 
+# ─── 过拟合守卫 (guards) tests ────────────────────────────────────────────────
+
+def test_is_healthy_rejects_zero_qualified():
+    from scanner.optimize.fib_optimizer import is_healthy, FibParams
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, 0.8,
+                  val_mean_return=0.0, n_qualified=0)
+    assert is_healthy(p, min_samples=30) is False
+
+
+def test_is_healthy_rejects_nonpositive_return():
+    from scanner.optimize.fib_optimizer import is_healthy, FibParams
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, 0.8,
+                  val_mean_return=-0.01, n_qualified=50)
+    assert is_healthy(p, min_samples=30) is False
+
+
+def test_is_healthy_accepts_validated_params():
+    from scanner.optimize.fib_optimizer import is_healthy, FibParams
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, 0.8,
+                  val_mean_return=0.03, n_qualified=40)
+    assert is_healthy(p, min_samples=30) is True
+
+
+def test_score_params_penalizes_starved_validation():
+    # 守卫A：训练集足量合格、验证集样本不足时，目标应判最差(-1.0)，绝不放行。
+    from scanner.optimize.fib_optimizer import _score_params, FibParams
+    train = [_hit(f"2026-01-{d:02d}", 0.05) for d in range(1, 13)]  # 12 合格
+    val = [_hit(f"2026-03-{d:02d}", 0.05) for d in range(1, 4)]     # 仅 3 笔
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, min_score=0.0)
+    assert _score_params(train, val, p, min_samples=10) == -1.0
+
+
+def test_score_params_uses_worst_split():
+    # 守卫B：目标取训练/验证较小者，训练集高分不能掩盖验证集弱表现。
+    from scanner.optimize.fib_optimizer import _score_params, FibParams
+    train = [_hit(f"2026-01-{d:02d}", 0.08) for d in range(1, 13)]
+    val = [_hit(f"2026-03-{d:02d}", 0.02) for d in range(1, 13)]
+    p = FibParams(0.35, 0.25, 0.25, 0.15, 0.5, 0.618, 1.2, {}, {}, min_score=0.0)
+    assert abs(_score_params(train, val, p, min_samples=10) - 0.02) < 1e-9
+
+
 def test_optimize_maximizes_expectancy():
     # hi/lo 日期交替，确保训练/验证集各含两类信号；
     # hi: pin 信号 pa_strength=1.0 → 高分；lo: mss 信号 pa_strength=0.0 → 低分，可被 min_score 过滤。

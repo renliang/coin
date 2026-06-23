@@ -247,7 +247,8 @@ def test_load_optimized_cfg_maps_params(monkeypatch):
     import scanner.fib_detector as fd
     from scanner.optimize.fib_optimizer import FibParams
     p = FibParams(0.4, 0.2, 0.2, 0.2, 0.45, 0.65, 1.3,
-                  {"mss": 0.7}, {"结构突破多": 0.8}, 0.75)
+                  {"mss": 0.7}, {"结构突破多": 0.8}, 0.75,
+                  val_mean_return=0.03, n_qualified=40)  # 健康参数才会被采用
     monkeypatch.setattr("scanner.optimize.fib_optimizer.load_fib_params",
                         lambda *a, **k: p)
     fd._clear_optimized_cfg_cache()
@@ -258,6 +259,19 @@ def test_load_optimized_cfg_maps_params(monkeypatch):
     assert cfg["pattern_mult"] == {"mss": 0.7}
     assert cfg["type_mult"] == {"结构突破多": 0.8}
     assert cfg["min_score"] == 0.75
+
+
+def test_load_optimized_cfg_ignores_unhealthy(monkeypatch):
+    # 止血：过拟合废参(验证集 0 合格/0 收益)必须被实盘忽略，回退代码默认。
+    import scanner.fib_detector as fd
+    from scanner.optimize.fib_optimizer import FibParams
+    bad = FibParams(0.4, 0.2, 0.2, 0.2, 0.45, 0.65, 1.3,
+                    {"mss": 0.7}, {}, 0.8,
+                    val_mean_return=0.0, n_qualified=0)
+    monkeypatch.setattr("scanner.optimize.fib_optimizer.load_fib_params",
+                        lambda *a, **k: bad)
+    fd._clear_optimized_cfg_cache()
+    assert fd._load_optimized_cfg() == {}
 
 
 def test_detect_explicit_cfg_overrides_optimized(monkeypatch):

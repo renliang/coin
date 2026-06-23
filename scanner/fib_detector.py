@@ -106,8 +106,11 @@ def _load_optimized_cfg() -> dict:
     进程内缓存，避免回测数万次重复读盘。测试用 _clear_optimized_cfg_cache() 重置。"""
     global _OPTIMIZED_CFG
     if _OPTIMIZED_CFG is None:
-        from scanner.optimize.fib_optimizer import load_fib_params
+        from scanner.optimize.fib_optimizer import load_fib_params, is_healthy
         p = load_fib_params()
+        # 止血（守卫C）：未通过样本外验收的过拟合废参一律忽略，回退代码默认。
+        if p is not None and not is_healthy(p):
+            p = None
         _OPTIMIZED_CFG = {} if p is None else {
             "weights": {"price_action": p.w_pa, "fib": p.w_fib,
                         "volume": p.w_vol, "structure": p.w_struct},
