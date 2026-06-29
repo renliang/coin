@@ -675,6 +675,10 @@ def run_fib(
 
     direction = fib_cfg.get("direction", "both")
 
+    from scanner.trend_gate import ema_alignment
+    gate_cfg = fib_cfg.get("trend_gate", {}) if isinstance(fib_cfg.get("trend_gate"), dict) else {}
+    gate_enabled = gate_cfg.get("enabled", True)
+
     if symbols_override:
         symbols = symbols_override
         print(f"[1/3] 使用指定的 {len(symbols)} 个交易对")
@@ -686,34 +690,23 @@ def run_fib(
         print("没有找到交易对。")
         return []
 
-    print(f"[2/3] 从Binance拉取K线数据（{len(symbols)}个交易对，90天）...")
-    klines = fetch_klines_batch(symbols, days=90, delay=0.5)
+    print(f"[2/3] 从Binance拉取4h K线（{len(symbols)}个交易对，约120天）...")
+    klines = fetch_klines_batch(symbols, timeframe="4h", limit=720, delay=0.5)
     print(f"       成功获取 {len(klines)} 个交易对的K线")
-
-    # BTC 顺势门：逆势(BTC<EMA)时跳过多单候选。复用 klines 中的 BTC，无则退化不过滤。
-    btc_filter = bool(fib_cfg.get("btc_filter", False))
-    btc_bullish = True
-    if btc_filter:
-        btc_df = klines.get("BTC/USDT")
-        if btc_df is None:
-            btc_df = klines.get("BTCUSDT")
-        btc_ema = int(fib_cfg.get("btc_ema", 50))
-        if btc_df is None or len(btc_df) < btc_ema:
-            print(f"[fib] btc_filter 开启但无 BTC 数据(或不足 {btc_ema} 天)，退化为不过滤")
-        else:
-            bc = btc_df["close"].astype(float)
-            ema_val = float(bc.ewm(span=btc_ema, adjust=False).mean().iloc[-1])
-            btc_bullish = float(bc.iloc[-1]) > ema_val
-            regime = "顺势(BTC>EMA)" if btc_bullish else "逆势(BTC<EMA)"
-            print(f"[fib] BTC EMA({btc_ema}) 状态: {regime}")
 
     print("[3/3] 斐波价格行为检测中...")
     matches = []
     for symbol, df in klines.items():
-        setup = detect_fib_setup(df, direction=direction, cfg=fib_cfg)
+        if gate_enabled:
+            gate = ema_alignment(df, gate_cfg)
+            if gate.allow == "none":
+                continue
+            sym_direction = "long_only" if gate.allow == "long" else "short_only"
+        else:
+            gate = None
+            sym_direction = direction
+        setup = detect_fib_setup(df, direction=sym_direction, cfg=fib_cfg)
         if not setup.matched:
-            continue
-        if btc_filter and not btc_bullish and setup.direction == "long":
             continue
         matches.append({
             "symbol": symbol,
@@ -730,6 +723,7 @@ def run_fib(
             "fib_tp": setup.take_profit_price,
             "market_cap_m": 0,
             "score_breakdown": setup.breakdown,
+            "trend_gate": (gate.detail if (gate_enabled and gate is not None) else None),
         })
     print(f"       斐波命中 {len(matches)} 个")
     if not matches:
