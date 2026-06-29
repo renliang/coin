@@ -30,9 +30,59 @@ def test_resample_4h_to_8h_buckets_and_ohlc():
 
 
 def test_resample_4h_to_1d_single_bar():
-    out = resample_4h(_make_4h_day(), "1d")
+    out = resample_4h(_make_4h_day(), "1D")
     assert len(out) == 1
     bar = out.iloc[0]
     assert bar["open"] == 10 and bar["close"] == 16
     assert bar["high"] == 17 and bar["low"] == 9
     assert bar["volume"] == 600
+
+
+def _make_4h_two_days() -> pd.DataFrame:
+    """两天 12 根 4h bar（2025-01-01 00:00 → 2025-01-02 20:00）。
+
+    数值单调递增便于核对：open/close/high/low 都按 bar 序号 i=0..11 推算。
+    """
+    ts = pd.to_datetime([
+        "2025-01-01 00:00", "2025-01-01 04:00", "2025-01-01 08:00",
+        "2025-01-01 12:00", "2025-01-01 16:00", "2025-01-01 20:00",
+        "2025-01-02 00:00", "2025-01-02 04:00", "2025-01-02 08:00",
+        "2025-01-02 12:00", "2025-01-02 16:00", "2025-01-02 20:00",
+    ])
+    return pd.DataFrame({
+        "timestamp": ts,
+        "open":   [10 + i for i in range(12)],   # 10..21
+        "high":   [12 + i for i in range(12)],   # 12..23
+        "low":    [9 + i for i in range(12)],    # 9..20
+        "close":  [11 + i for i in range(12)],   # 11..22
+        "volume": [100] * 12,
+    })
+
+
+def test_resample_4h_to_1d_across_two_days():
+    out = resample_4h(_make_4h_two_days(), "1D")
+    # 12 根 4h 跨 2 天 → 2 根日线，按 00:00 UTC 切分
+    assert len(out) == 2
+
+    day1 = out.iloc[0]
+    # 第一天：bar 0..5
+    assert day1["open"] == 10 and day1["close"] == 16
+    assert day1["high"] == 17 and day1["low"] == 9
+    assert day1["volume"] == 600
+
+    day2 = out.iloc[1]
+    # 第二天：bar 6..11；open=第6根open=16, close=第11根close=22
+    assert day2["open"] == 16 and day2["close"] == 22
+    assert day2["high"] == 23 and day2["low"] == 15
+    assert day2["volume"] == 600
+
+
+def test_resample_4h_to_8h_across_two_days():
+    out = resample_4h(_make_4h_two_days(), "8h")
+    # 12 根 4h → 6 根 8h（每天 3 根：00/08/16）
+    assert len(out) == 6
+    # 抽查最后一桶（第二天 16:00）：bar 10..11
+    last = out.iloc[-1]
+    assert last["open"] == 20 and last["close"] == 22
+    assert last["high"] == 23 and last["low"] == 19
+    assert last["volume"] == 200
