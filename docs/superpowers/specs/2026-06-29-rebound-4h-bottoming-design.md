@@ -32,15 +32,17 @@
   - `ReboundSetup`（frozen dataclass）：`matched, direction("long"|"none"), score, entry_price, stop_loss_price, take_profit_price, capit_drop_pct, reversal_pattern, vol_spike_ratio, confirm_count, breakdown`。
   - `detect_rebound_setup(df_15m: pd.DataFrame, cfg: dict) -> ReboundSetup`：内部把 15m 重采样成 4h/1h/30m，跑三层与门 + 评分 + 进出场。
   - 私有助手：`_detect_capitulation(df_4h, cfg)`（跳水筑底+反转 K+捆绑放量）、`_rebound_confirm(frames, cfg)`（低周期 MSS + min_align）、`_score(...)`。
-- 复用：`scanner/price_action.py`（`detect_pin_bar`/`detect_engulfing`/`detect_structure_break`）、`scanner/fib.py`（`find_swing_leg` 找下跌腿与摆动低点）、`scanner/signal.py`（`calculate_atr`）。
+- 复用：`scanner/price_action.py`（`detect_pin_bar`/`detect_engulfing`/`detect_structure_break`）、`scanner/signal.py`（`calculate_atr`）、`scanner/fib_detector.py`（`volume_ratio_score`/`apply_multipliers` 评分骨架）。
 
 ### 三层与门（全部满足才 `matched=True`）
 
 **① 4h 跳水筑底（setup）** — `_detect_capitulation(df_4h, cfg)`
-- 用 `find_swing_leg` 找最近一段**下跌腿**（direction=down）；`leg.low` 即捆绑低点。
-- 跌幅守门：`(leg.high - leg.low)/leg.high >= drop_pct`（默认 0.12）。
-- **跳水放量（硬）**：捆绑低点所在 4h bar（`leg.low` 那根）的成交量 / 前 `vol_avg_period` 根均量 `>= vol_spike`（默认 2.0）。不满足 → `_no_match`。
-- 反转 K（硬）：最后一根已收盘 4h bar 为看涨 `detect_pin_bar` 或 `detect_engulfing`（direction=bullish），且其最低价距 `leg.low` ≤ `near_low_pct`（默认 0.03，即反转 K 就发生在捆绑低点处）。无 → `_no_match`。
+- 取近 `lookback` 根 4h 窗口（默认 12 ≈ 2 天）。`recent_high` = 窗口最高 high；`capit_low` = 窗口最低 low。
+- 跌幅守门：`(recent_high - capit_low)/recent_high >= drop_pct`（默认 0.12）。不满足 → `_no_match`。
+- 反转 K（硬）：最后一根已收盘 4h bar 为看涨 `detect_pin_bar` 或 `detect_engulfing`（direction=bullish），且其最低价距 `capit_low` ≤ `near_low_pct`（默认 0.03，即反转 K 就发生在窗口最低处——保证是 V 反转而非反弹后追高）。无 → `_no_match`。
+- **跳水放量（硬）**：跳水窗口内最大单根量 / 窗口之前 `vol_avg_period` 根均量 `>= vol_spike`（默认 2.0）。不满足 → `_no_match`。
+
+> 设计说明：不用 `find_swing_leg`——其摆动低点需右侧 `pivot_right` 根确认，低点至少在倒数第 `pivot_right+1` 根，与"反转 K=最后一根且在低点处"的新鲜 V 反转冲突。改用 lookback 窗口度量跳水，无确认滞后。
 
 **② 低周期反弹启动确认门（硬）** — `_rebound_confirm(frames, cfg)`
 - 对 `confirm_timeframes`（默认 ["1h","30m","15m"]）各跑 `detect_structure_break`，方向 bullish 记一票。
@@ -52,7 +54,7 @@
 
 ### 进出场
 - **入场** `entry`：反转 K 收盘价（`df_4h["close"].iloc[-1]`）。
-- **止损** `stop`：`leg.low - k*ATR`（k=`sl_atr_mult` 默认 0.3，ATR=14 周期 4h）。
+- **止损** `stop`：`capit_low - k*ATR`（k=`sl_atr_mult` 默认 0.3，ATR=14 周期 4h）。
 - **止盈** `take`：`entry + tp_r * (entry - stop)`（`tp_r` 默认 2.0）。
 - 仅多单：`direction="long"`。
 
@@ -85,10 +87,11 @@
 ## 配置（`config.yaml` 新增 `rebound:` 块）
 ```yaml
 rebound:
-  drop_pct: 0.12            # 跳水腿最小跌幅
-  vol_spike: 2.0            # 捆绑放量阈值（低点量/均量）
+  lookback: 12              # 跳水度量窗口（4h 根）
+  drop_pct: 0.12            # 跳水窗口最小跌幅
+  vol_spike: 2.0            # 捆绑放量阈值（窗口最大量/窗口前均量）
   vol_avg_period: 20        # 4h 均量回看
-  near_low_pct: 0.03        # 反转 K 贴近捆绑低点容差
+  near_low_pct: 0.03        # 反转 K 贴近窗口最低容差
   confirm_timeframes: ["1h", "30m", "15m"]
   min_align: 2              # 低周期 MSS 确认门槛（3 中 2）
   sl_atr_mult: 0.3
