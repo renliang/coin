@@ -879,8 +879,13 @@ def run_backtest_cli(
         return
 
     # Step 2: 拉取历史K线
-    print(f"[2/3] 从Binance拉取 {fetch_days} 天K线数据({len(symbols)}个交易对)...")
-    klines = fetch_klines_batch(symbols, days=fetch_days, delay=0.5)
+    if mode == "fib":
+        bars = min(days * 6, 1500)  # 4h：每天 6 根，Binance fetch_ohlcv 单次上限 1500
+        print(f"[2/3] 从Binance拉取 4h K线（约{days}天≈{bars}根，{len(symbols)}个交易对）...")
+        klines = fetch_klines_batch(symbols, timeframe="4h", limit=bars, delay=0.5)
+    else:
+        print(f"[2/3] 从Binance拉取 {fetch_days} 天K线数据({len(symbols)}个交易对)...")
+        klines = fetch_klines_batch(symbols, days=fetch_days, delay=0.5)
     print(f"       成功获取 {len(klines)} 个交易对的K线")
 
     # Step 3: 回测
@@ -1276,8 +1281,13 @@ def run_optimize_cli(
         print("[optimize] 没有找到交易对，退出。")
         return
 
-    print(f"[optimize] 拉取 {days} 天K线数据...")
-    klines = fetch_klines_batch(symbols, days=days, delay=0.5)
+    if mode == "fib":
+        bars = min(days * 6, 1500)  # 4h：每天 6 根，Binance fetch_ohlcv 单次上限 1500
+        print(f"[optimize] 拉取 4h K线（约{days}天≈{bars}根）...")
+        klines = fetch_klines_batch(symbols, timeframe="4h", limit=bars, delay=0.5)
+    else:
+        print(f"[optimize] 拉取 {days} 天K线数据...")
+        klines = fetch_klines_batch(symbols, days=days, delay=0.5)
     print(f"[optimize] 成功获取 {len(klines)} 个交易对的K线")
 
     # fib 模式分支
