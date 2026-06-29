@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 
+from scanner.signal import BEARISH_SIGNAL_TYPES
 from scanner.tracker import get_active_signals, update_signal_lifecycle
 
 
@@ -21,7 +22,7 @@ def refresh_signal_prices(fetch_price_fn) -> int:
             continue
 
         entry = sig.get("entry_price") or sig["price"]
-        is_short = sig.get("signal_type") == "顶背离"
+        is_short = sig.get("signal_type") in BEARISH_SIGNAL_TYPES
 
         if is_short:
             pnl_pct = (entry - price) / entry * 100
@@ -60,7 +61,7 @@ def check_lifecycle_transitions() -> dict:
         sl = sig.get("stop_loss_price")
         tp = sig.get("take_profit_price")
         state = sig["lifecycle_state"]
-        is_short = sig.get("signal_type") == "顶背离"
+        is_short = sig.get("signal_type") in BEARISH_SIGNAL_TYPES
 
         if state == "detected" and entry:
             if is_short:

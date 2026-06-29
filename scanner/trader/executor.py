@@ -8,7 +8,7 @@ import time
 
 import ccxt
 
-from scanner.signal import TradeSignal
+from scanner.signal import TradeSignal, BEARISH_SIGNAL_TYPES
 from scanner.tracker import save_order, save_position, update_order_status
 from scanner.trader.position_mode import position_side_params
 
@@ -41,12 +41,14 @@ def execute_trade(
     """执行单笔交易：设杠杆 → 限价开仓 → 挂 TPSL。
 
     如果 TPSL 挂失败，会撤掉主单保证不出现裸仓。
-    is_short=None 时沿用旧逻辑（signal_type=="顶背离"），手动下单显式传入方向。
+    is_short=None 时按 signal_type 推断方向（in BEARISH_SIGNAL_TYPES），手动下单显式传入方向。
     Returns True 如果成功，False 如果跳过。
     """
     symbol = signal.symbol
     if is_short is None:
-        is_short = signal.signal_type == "顶背离"
+        # 看空类型（含 fib 空单：斐波回调空/结构突破空）一律做空。
+        # 历史 bug：旧逻辑只认 "顶背离"，把 fib 空单错误开成做多。
+        is_short = signal.signal_type in BEARISH_SIGNAL_TYPES
     side = "sell" if is_short else "buy"
     ps_params = position_side_params(is_short, exchange)
 

@@ -96,6 +96,19 @@ def main(argv: list[str] | None = None) -> None:
                           help="过滤 R:R < N 的信号 (默认 1.5, 设 0 关闭)")
     p_digest.add_argument("--quiet", action="store_true", help="不在终端打印正文")
 
+    # ── onchain-signal ────────────────────────────────────
+    p_oc = sub.add_parser("onchain-signal", help="链上聪明钱信号（Binance Web3 公开端点，免 API key）")
+    p_oc.add_argument("--chain", default="solana", choices=["solana", "bsc"],
+                      help="链 (默认 solana)")
+    p_oc.add_argument("--limit", type=int, default=20,
+                      help="拉取条数 pageSize (默认 20, 最大 100)")
+    p_oc.add_argument("--direction", choices=["buy", "sell"],
+                      help="只看某方向 (buy/sell)")
+    p_oc.add_argument("--min-smart-money", dest="min_smart_money", type=int,
+                      help="只看聪明钱数 ≥ N 的信号")
+    p_oc.add_argument("--json", dest="as_json", action="store_true",
+                      help="输出原始 JSON")
+
     # ── positioning ───────────────────────────────────────
     p_pos = sub.add_parser("positioning", help="大户多空比 / 持仓结构（聪明钱方向）")
     p_pos.add_argument("symbol", help="交易对，如 OPN/USDT 或 OPN")
@@ -130,6 +143,15 @@ def main(argv: list[str] | None = None) -> None:
     if args.command is None:
         parser.print_help()
         sys.exit(0)
+
+    # onchain-signal 走公开端点，无需 config/代理，提前分发避免多余加载。
+    if args.command == "onchain-signal":
+        from cli.onchain_signal import run_onchain_signal_cli
+        run_onchain_signal_cli(
+            chain=args.chain, limit=args.limit, direction=args.direction,
+            min_smart_money=args.min_smart_money, as_json=args.as_json,
+        )
+        return
 
     # ── 延迟导入，只在实际运行时加载 ──
     from main import (

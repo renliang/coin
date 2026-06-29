@@ -85,6 +85,7 @@ _DEFAULTS = MappingProxyType({
     "pivot_left": 5,
     "pivot_right": 5,
     "min_swing_pct": 0.10,
+    "max_retracement": 0.65,  # 硬过滤：fib_ratio 超过此阈值（如 0.786 深回撤）一律拒绝
     "volume_spike_ratio": 1.2,
     "volume_avg_period": 20,
     "structure_lookback": 10,
@@ -166,6 +167,10 @@ def detect_fib_setup(
     if hit is None:
         return _no_match()
     fib_ratio, fib_level = hit
+    # 硬过滤：深回撤（fib_ratio > max_retracement，默认 0.65）胜率最差，
+    # 回调/突破两条路径均拒绝（此处在 _detect_breakout_retrace 调用之前，一闸通杀）。
+    if fib_ratio > _cfg_get(cfg, "max_retracement"):
+        return _no_match()
 
     want = "bullish" if cand_dir == "long" else "bearish"
     pin = detect_pin_bar(df.iloc[-1])

@@ -51,3 +51,22 @@ def test_backward_compat_uses_signal_type(patched):
     executor.execute_trade(ex, _signal(signal_type="顶背离"), amount=100.0, leverage=3)
     first = ex.create_order.call_args_list[0]
     assert first.kwargs["side"] == "sell"
+
+
+@pytest.mark.parametrize("bearish_type", ["斐波回调空", "结构突破空", "看空结构"])
+def test_fib_bearish_without_is_short_opens_sell(patched, bearish_type):
+    # 不传 is_short 时，所有看空类型（含 fib 空单）都应做空（sell）。
+    # 回归：旧逻辑只认 "顶背离"，会把 fib 空单错误地开成 buy（做多）。
+    ex = _mock_exchange()
+    executor.execute_trade(ex, _signal(signal_type=bearish_type), amount=100.0, leverage=3)
+    first = ex.create_order.call_args_list[0]
+    assert first.kwargs["side"] == "sell"
+
+
+@pytest.mark.parametrize("bullish_type", ["斐波回调多", "结构突破多", ""])
+def test_bullish_without_is_short_opens_buy(patched, bullish_type):
+    # 多单与空字符串在不传 is_short 时应做多（buy）。
+    ex = _mock_exchange()
+    executor.execute_trade(ex, _signal(signal_type=bullish_type), amount=100.0, leverage=3)
+    first = ex.create_order.call_args_list[0]
+    assert first.kwargs["side"] == "buy"

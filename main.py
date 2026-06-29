@@ -1823,7 +1823,7 @@ def main():
     import sys
 
     # 检测是否使用了新子命令格式
-    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio", "digest", "positioning", "levels", "order"}
+    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio", "digest", "positioning", "levels", "order", "onchain-signal"}
     if len(sys.argv) > 1 and sys.argv[1] in known_subcommands:
         from cli import main as cli_main
         cli_main(sys.argv[1:])

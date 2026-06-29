@@ -134,6 +134,26 @@ def test_direction_filter_blocks_long():
     assert setup.matched is False
 
 
+@pytest.mark.parametrize("max_retr,expected", [(0.7, True), (0.5, False)])
+def test_max_retracement_filters_deep_pullback(max_retr, expected):
+    # _uptrend_pullback_df 落在 0.618。max_retracement=0.7 保留；=0.5 硬丢。
+    # 业务动机：0.786 等深回撤胜率最差，应在两条检测路径前统一拦截。
+    cfg = {"retracement_levels": [0.382, 0.5, 0.618, 0.786],
+           "extension_levels": [1.272, 1.618], "golden_zone": [0.5, 0.618],
+           "fib_tolerance": 0.03, "pivot_left": 2, "pivot_right": 2,
+           "min_swing_pct": 0.10, "volume_spike_ratio": 1.2, "volume_avg_period": 10,
+           "max_retracement": max_retr,
+           "weights": {"price_action": 0.35, "fib": 0.25, "volume": 0.25, "structure": 0.15}}
+    setup = detect_fib_setup(_uptrend_pullback_df(), direction="both", cfg=cfg)
+    assert setup.matched is expected
+
+
+def test_default_max_retracement_excludes_786_keeps_618():
+    # 默认阈值（_DEFAULTS["max_retracement"]）必须排除 0.786 但保留 0.618。
+    from scanner.fib_detector import _DEFAULTS
+    assert 0.618 <= _DEFAULTS["max_retracement"] < 0.786
+
+
 def test_no_swing_returns_no_match():
     flat = pd.DataFrame({
         "open": [100] * 30, "high": [101] * 30, "low": [99] * 30,
