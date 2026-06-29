@@ -1,6 +1,6 @@
 import pandas as pd
 
-from scanner.trend_gate import resample_4h
+from scanner.trend_gate import resample_4h, _alignment_decision
 
 
 def _make_4h_day() -> pd.DataFrame:
@@ -86,3 +86,36 @@ def test_resample_4h_to_8h_across_two_days():
     assert last["open"] == 20 and last["close"] == 22
     assert last["high"] == 23 and last["low"] == 19
     assert last["volume"] == 200
+
+
+def test_decision_all_above_is_long():
+    allow, count = _alignment_decision([True, True, True, True], min_align=4)
+    assert allow == "long" and count == 4
+
+
+def test_decision_all_below_is_short():
+    allow, count = _alignment_decision([False, False, False, False], min_align=4)
+    assert allow == "short" and count == 4
+
+
+def test_decision_strict_blocks_one_off():
+    # 4 周期 3 上 1 下，严格 min_align=4 → none
+    allow, _ = _alignment_decision([True, True, True, False], min_align=4)
+    assert allow == "none"
+
+
+def test_decision_tolerant_allows_majority():
+    # min_align=3：3 上 1 下，上方票数严格多 → long
+    allow, count = _alignment_decision([True, True, True, False], min_align=3)
+    assert allow == "long" and count == 3
+
+
+def test_decision_insufficient_counts_as_not_aligned():
+    # None 既不计上也不计下；严格 4 下只有 3 上 → none
+    allow, _ = _alignment_decision([True, True, True, None], min_align=4)
+    assert allow == "none"
+
+
+def test_decision_tie_is_none():
+    allow, _ = _alignment_decision([True, True, False, False], min_align=2)
+    assert allow == "none"
