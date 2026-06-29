@@ -119,3 +119,52 @@ def test_decision_insufficient_counts_as_not_aligned():
 def test_decision_tie_is_none():
     allow, _ = _alignment_decision([True, True, False, False], min_align=2)
     assert allow == "none"
+
+
+import numpy as np
+
+from scanner.trend_gate import ema_alignment, GateResult
+
+
+def _make_4h_series(closes: list[float]) -> pd.DataFrame:
+    """Create a 4h OHLCV series from a close prices list."""
+    n = len(closes)
+    ts = pd.date_range("2025-01-01", periods=n, freq="4h")
+    c = np.array(closes, dtype=float)
+    return pd.DataFrame({
+        "timestamp": ts, "open": c, "high": c + 1, "low": c - 1,
+        "close": c, "volume": np.full(n, 100.0),
+    })
+
+
+def test_ema_alignment_uptrend_is_long():
+    # 单调上行足够长：各周期收盘均 > 各自 EMA25 → long
+    df = _make_4h_series([100 + i for i in range(400)])
+    res = ema_alignment(df, {"timeframes": ["4h", "8h", "12h", "1d"],
+                             "ema_period": 25, "min_align": 4})
+    assert isinstance(res, GateResult)
+    assert res.allow == "long"
+    assert res.detail["4h"]["above"] is True
+
+
+def test_ema_alignment_downtrend_is_short():
+    df = _make_4h_series([500 - i for i in range(400)])
+    res = ema_alignment(df, {"timeframes": ["4h", "8h", "12h", "1d"],
+                             "ema_period": 25, "min_align": 4})
+    assert res.allow == "short"
+
+
+def test_ema_alignment_insufficient_history_is_none():
+    # 只有 10 根 4h，日线重采样后 < 25 根 → 严格门 none
+    df = _make_4h_series([100 + i for i in range(10)])
+    res = ema_alignment(df, {"timeframes": ["4h", "8h", "12h", "1d"],
+                             "ema_period": 25, "min_align": 4})
+    assert res.allow == "none"
+    assert res.detail["1d"]["above"] is None
+
+
+def test_ema_alignment_default_min_align_is_strict():
+    # 不传 min_align → 默认 = len(timeframes)
+    df = _make_4h_series([100 + i for i in range(400)])
+    res = ema_alignment(df, {"timeframes": ["4h", "8h", "12h", "1d"], "ema_period": 25})
+    assert res.allow == "long"
