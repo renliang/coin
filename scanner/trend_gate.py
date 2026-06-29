@@ -64,13 +64,13 @@ def _ema_last(closes: pd.Series, period: int) -> float:
 def ema_alignment(df_4h: pd.DataFrame, cfg: dict) -> GateResult:
     """逐币多周期 EMA 方向门。
 
-    对 timeframes（默认 4h/8h/12h/1d）各算 EMA(ema_period，默认 25)，
+    对 timeframes（默认 4h/8h/12h/1d）各算 EMA(ema_period，默认 100)，
     比较该周期最后一根已收盘 close vs 其 EMA：
       全部在上且票数 >= min_align → "long"；全部在下 → "short"；否则 "none"。
     某周期重采样后根数 < ema_period 视为数据不足（above=None）。
     """
     timeframes = list(cfg.get("timeframes", ["4h", "8h", "12h", "1d"]))
-    period = int(cfg.get("ema_period", 25))
+    period = int(cfg.get("ema_period", 100))
     min_align = int(cfg.get("min_align", len(timeframes)))
 
     aboves: list[bool | None] = []
@@ -103,7 +103,7 @@ def precompute_gate_allow(df_4h: pd.DataFrame, cfg: dict) -> list[str]:
     只依赖历史数据，无前视。
     """
     timeframes = list(cfg.get("timeframes", ["4h", "8h", "12h", "1d"]))
-    period = int(cfg.get("ema_period", 25))
+    period = int(cfg.get("ema_period", 100))
     min_align = int(cfg.get("min_align", len(timeframes)))
 
     n = len(df_4h)
