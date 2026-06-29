@@ -8,6 +8,7 @@ from tabulate import tabulate
 from scanner.confirmation import confirm_signal
 from scanner.detector import detect_pattern
 from scanner.scorer import score_result
+from scanner.trend_gate import ema_alignment
 
 
 RETURN_PERIODS = [1, 2, 3, 5, 7, 14, 30]
@@ -273,18 +274,25 @@ def _run_divergence_backtest(
 
 
 def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[BacktestHit]:
-    """斐波模式滑动窗口回测（记录所有命中，多空皆可）。"""
+    """斐波模式滑动窗口回测（多周期 EMA 方向门逐窗套用，多空皆可）。"""
     from scanner.fib_detector import detect_fib_setup
 
     fib_cfg = config.get("fib", {}) if isinstance(config.get("fib"), dict) else {}
     direction = fib_cfg.get("direction", "both")
+    gate_cfg = fib_cfg.get("trend_gate", {}) if isinstance(fib_cfg.get("trend_gate"), dict) else {}
+    gate_enabled = gate_cfg.get("enabled", True)
 
     def detect(slice_df: pd.DataFrame):
-        setup = detect_fib_setup(slice_df, direction=direction, cfg=fib_cfg)
+        if gate_enabled:
+            gate = ema_alignment(slice_df, gate_cfg)
+            if gate.allow == "none":
+                return None
+            det_dir = "long_only" if gate.allow == "long" else "short_only"
+        else:
+            det_dir = direction
+        setup = detect_fib_setup(slice_df, direction=det_dir, cfg=fib_cfg)
         if not setup.matched:
             return None
-        # 每个 matched FibSetup 都来自 detect_fib_setup 或 _detect_breakout_retrace，
-        # 两条路径的 breakdown 必含 "价格行为" 分项；故 0.0 默认对有效命中不可达，仅为防御。
         comps = {c["name"]: c["score"] for c in setup.breakdown.get("components", [])}
         return True, setup.score, 0, {
             "signal_type": setup.signal_type,
@@ -292,30 +300,16 @@ def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[Bac
             "fib_ratio": setup.fib_ratio,
             "pa_strength": float(comps.get("价格行为", 0.0)),
             "structure_aligned": bool(setup.structure_aligned),
-            "volume_ratio": float(setup.volume_ratio),  # 由 _sliding_backtest 提升到 BacktestHit.volume_ratio
+            "volume_ratio": float(setup.volume_ratio),
         }
 
-    hits = _sliding_backtest(
+    return _sliding_backtest(
         klines,
         detect_fn=detect,
         dedup_gap=10,
         min_history=40,
         mode_label=MODE_FIB,
     )
-
-    # BTC 顺势门：逆势日(BTC<EMA)硬丢多单，空单不受影响。
-    if not bool(fib_cfg.get("btc_filter", False)):
-        return hits
-    bullish_map = _build_btc_bullish_map(klines, int(fib_cfg.get("btc_ema", 50)))
-    if not bullish_map:
-        return hits  # 无 BTC 数据/不足 EMA 周期，退化为不过滤
-    kept = []
-    for h in hits:
-        is_long = h.extras.get("signal_type", "").endswith("多")
-        if is_long and bullish_map.get(h.detect_date, True) is False:
-            continue
-        kept.append(h)
-    return kept
 
 
 # ─── 顶层入口 ────────────────────────────────────────────────────────────

@@ -57,18 +57,35 @@ def _make_fib_klines() -> pd.DataFrame:
 def test_run_fib_backtest_smoke():
     hits = run_backtest(
         {"AAA/USDT": _make_fib_klines()},
-        config={"fib": {"pivot_left": 3, "pivot_right": 3}},
+        config={"fib": {"pivot_left": 3, "pivot_right": 3,
+                        "trend_gate": {"enabled": False}}},
         mode="fib",
     )
     assert isinstance(hits, list)
     assert len(hits) >= 1
 
 
+def test_fib_backtest_gate_blocks_when_misaligned(monkeypatch):
+    """门返回 none 时该窗口不产出命中。"""
+    import scanner.backtest as bt
+    from scanner.trend_gate import GateResult
+    monkeypatch.setattr(bt, "ema_alignment",
+                        lambda df, cfg: GateResult("none", 0, {}))
+    hits = run_backtest(
+        {"AAA/USDT": _make_fib_klines()},
+        config={"fib": {"pivot_left": 3, "pivot_right": 3,
+                        "trend_gate": {"enabled": True}}},
+        mode="fib",
+    )
+    assert hits == []
+
+
 def test_fib_backtest_hit_records_full_components():
     from scanner.backtest import MODE_FIB
     hits = run_backtest(
         {"TEST/USDT": _make_fib_klines()},
-        config={"fib": {"pivot_left": 3, "pivot_right": 3}},
+        config={"fib": {"pivot_left": 3, "pivot_right": 3,
+                        "trend_gate": {"enabled": False}}},
         mode=MODE_FIB,
     )
     assert hits, "应至少有一个 fib 命中"
@@ -77,48 +94,3 @@ def test_fib_backtest_hit_records_full_components():
     assert "structure_aligned" in ex
     assert "pattern" in ex and "signal_type" in ex and "fib_ratio" in ex
     assert isinstance(ex["structure_aligned"], bool)
-
-
-def test_fib_backtest_btc_filter_drops_downtrend_longs(monkeypatch):
-    import scanner.backtest as bt
-    from scanner.backtest import BacktestHit, MODE_FIB
-
-    def mk(sym, date, stype):
-        return BacktestHit(sym, date, 0, 0.0, 1.0, 0.9, {"3d": 0.0}, mode=MODE_FIB,
-                           extras={"signal_type": stype, "pattern": "pin", "fib_ratio": 0.5,
-                                   "pa_strength": 1.0, "structure_aligned": True, "volume_ratio": 1.0})
-    hits = [mk("A/USDT", "2026-01-10", "斐波回调多"),   # 逆势多单
-            mk("B/USDT", "2026-01-20", "斐波回调多"),   # 顺势多单
-            mk("C/USDT", "2026-01-10", "斐波回调空")]   # 逆势空单
-    monkeypatch.setattr(bt, "_sliding_backtest", lambda *a, **k: list(hits))
-    monkeypatch.setattr(bt, "_build_btc_bullish_map",
-                        lambda klines, ema: {"2026-01-10": False, "2026-01-20": True})
-    out = bt._run_fib_backtest({}, {"fib": {"btc_filter": True, "btc_ema": 50}})
-    syms = {h.symbol for h in out}
-    assert "A/USDT" not in syms
-    assert "B/USDT" in syms
-    assert "C/USDT" in syms
-
-
-def test_fib_backtest_btc_filter_off_keeps_all(monkeypatch):
-    import scanner.backtest as bt
-    from scanner.backtest import BacktestHit, MODE_FIB
-    hits = [BacktestHit("A/USDT", "2026-01-10", 0, 0.0, 1.0, 0.9, {"3d": 0.0}, mode=MODE_FIB,
-                        extras={"signal_type": "斐波回调多", "pattern": "pin", "fib_ratio": 0.5,
-                                "pa_strength": 1.0, "structure_aligned": True, "volume_ratio": 1.0})]
-    monkeypatch.setattr(bt, "_sliding_backtest", lambda *a, **k: list(hits))
-    out = bt._run_fib_backtest({}, {"fib": {"btc_filter": False}})
-    assert len(out) == 1
-
-
-def test_fib_backtest_btc_filter_no_data_degrades(monkeypatch):
-    # btc_filter 开但 _build_btc_bullish_map 返回空（无 BTC 数据）→ 不过滤
-    import scanner.backtest as bt
-    from scanner.backtest import BacktestHit, MODE_FIB
-    hits = [BacktestHit("A/USDT", "2026-01-10", 0, 0.0, 1.0, 0.9, {"3d": 0.0}, mode=MODE_FIB,
-                        extras={"signal_type": "斐波回调多", "pattern": "pin", "fib_ratio": 0.5,
-                                "pa_strength": 1.0, "structure_aligned": True, "volume_ratio": 1.0})]
-    monkeypatch.setattr(bt, "_sliding_backtest", lambda *a, **k: list(hits))
-    monkeypatch.setattr(bt, "_build_btc_bullish_map", lambda klines, ema: {})
-    out = bt._run_fib_backtest({}, {"fib": {"btc_filter": True}})
-    assert len(out) == 1  # 退化为不过滤
