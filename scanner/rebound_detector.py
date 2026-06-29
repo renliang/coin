@@ -124,3 +124,89 @@ def _rebound_confirm(df_15m: pd.DataFrame, cfg: dict) -> tuple[int, dict]:
         if ok:
             count += 1
     return count, detail
+
+
+@dataclass(frozen=True)
+class ReboundSetup:
+    matched: bool
+    direction: str      # "long" | "none"
+    score: float
+    entry_price: float
+    stop_loss_price: float
+    take_profit_price: float
+    climax_low: float
+    retest_low: float
+    drop_pct: float
+    climax_vol_ratio: float
+    retest_vol_ratio: float
+    reversal_pattern: str
+    confirm_count: int
+    breakdown: dict
+
+
+def _no_match() -> ReboundSetup:
+    return ReboundSetup(False, "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, "", 0, {})
+
+
+def detect_rebound_setup(df_4h: pd.DataFrame, df_15m: pd.DataFrame | None = None,
+                         cfg: dict | None = None) -> ReboundSetup:
+    """4h 序贯筑底反弹（只做多）。df_15m=None（回测）跳过低周期门。"""
+    cfg = cfg or {}
+    base = _detect_wyckoff_base(df_4h, cfg)
+    if base is None:
+        return _no_match()
+
+    if df_15m is not None:
+        count, confirm_detail = _rebound_confirm(df_15m, cfg)
+        if count < int(_cfg_get(cfg, "min_align")):
+            return _no_match()
+    else:
+        count, confirm_detail = 0, {}
+
+    drop_thr = float(_cfg_get(cfg, "drop_pct"))
+    spike_thr = float(_cfg_get(cfg, "vol_spike"))
+    dry_thr = float(_cfg_get(cfg, "dryup_ratio"))
+    capit_score = 0.5 * (min(1.0, base.drop_pct / (2 * drop_thr)) if drop_thr > 0 else 0.0) \
+        + 0.5 * (min(1.0, base.climax_vol_ratio / (2 * spike_thr)) if spike_thr > 0 else 0.0)
+    dryup_score = max(0.0, min(1.0, (dry_thr - base.retest_vol_ratio) / dry_thr)) if dry_thr > 0 else 0.0
+    reversal_score = base.pa_strength
+    n_tf = max(1, len(list(_cfg_get(cfg, "confirm_timeframes"))))
+    confirm_score = count / n_tf
+
+    w = {**_DEFAULTS["weights"], **(_cfg_get(cfg, "weights") or {})}
+    bscore = (w["capit"] * capit_score + w["dryup"] * dryup_score
+              + w["reversal"] * reversal_score + w["confirm"] * confirm_score)
+    score = round(apply_multipliers(bscore, base.pattern, "rebound",
+                                    _cfg_get(cfg, "pattern_mult"), None), 4)
+
+    entry = float(df_4h["close"].iloc[-1])
+    atr = calculate_atr(df_4h, period=14)
+    atr = atr if math.isfinite(atr) else 0.0
+    stop = base.retest_low - float(_cfg_get(cfg, "sl_atr_mult")) * atr
+    take = entry + float(_cfg_get(cfg, "tp_r")) * (entry - stop)
+
+    breakdown = {
+        "mode": "rebound",
+        "components": [
+            {"name": "放量主底", "score": round(capit_score, 4), "weight": w["capit"]},
+            {"name": "缩量retest", "score": round(dryup_score, 4), "weight": w["dryup"]},
+            {"name": "反转K", "score": round(reversal_score, 4), "weight": w["reversal"]},
+            {"name": "低周期确认", "score": round(confirm_score, 4), "weight": w["confirm"]},
+        ],
+        "pattern": base.pattern,
+        "climax_low": base.climax_low,
+        "retest_low": base.retest_low,
+        "drop_pct": round(base.drop_pct, 4),
+        "climax_vol_ratio": round(base.climax_vol_ratio, 3),
+        "retest_vol_ratio": round(base.retest_vol_ratio, 3),
+        "confirm": confirm_detail,
+        "confirm_count": count,
+        "total": score,
+    }
+    return ReboundSetup(
+        matched=True, direction="long", score=score,
+        entry_price=entry, stop_loss_price=stop, take_profit_price=take,
+        climax_low=base.climax_low, retest_low=base.retest_low, drop_pct=base.drop_pct,
+        climax_vol_ratio=base.climax_vol_ratio, retest_vol_ratio=base.retest_vol_ratio,
+        reversal_pattern=base.pattern, confirm_count=count, breakdown=breakdown,
+    )

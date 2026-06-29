@@ -109,3 +109,44 @@ def test_rebound_confirm_zero_when_downtrend():
                        "low": c - 1, "close": c, "volume": np.full(80, 100.0)})
     count, _ = _rebound_confirm(df, cfg)
     assert count == 0
+
+
+from scanner.rebound_detector import detect_rebound_setup, ReboundSetup
+
+
+def test_detect_rebound_no_match_on_flat():
+    flat = pd.DataFrame({
+        "timestamp": pd.date_range("2025-01-01", periods=200, freq="4h"),
+        "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0, "volume": 100.0,
+    })
+    res = detect_rebound_setup(flat, None, cfg={})
+    assert isinstance(res, ReboundSetup) and res.matched is False
+
+
+def test_detect_rebound_backtest_path_skips_15m_gate():
+    df4 = _df(_wyckoff_bars())
+    res = detect_rebound_setup(df4, None, cfg=_CFG)
+    assert res.matched is True
+    assert res.direction == "long"
+    assert res.confirm_count == 0
+    assert res.stop_loss_price < res.entry_price < res.take_profit_price
+    r = res.entry_price - res.stop_loss_price
+    assert abs(res.take_profit_price - (res.entry_price + 2.0 * r)) < 1e-6
+    assert 0.0 <= res.score <= 1.0
+    from scanner.signal import calculate_atr
+    atr = calculate_atr(df4, period=14)
+    assert abs(res.stop_loss_price - (85.0 - 0.3 * atr)) < 1e-6
+
+
+def test_detect_rebound_live_path_needs_confirm():
+    df4 = _df(_wyckoff_bars())
+    df15 = pd.DataFrame({
+        "timestamp": pd.date_range("2025-01-01", periods=80, freq="15min"),
+        "open": np.linspace(140, 90, 80), "high": np.linspace(141, 91, 80),
+        "low": np.linspace(139, 89, 80), "close": np.linspace(140, 90, 80),
+        "volume": np.full(80, 100.0),
+    })
+    cfg = {**_CFG, "confirm_timeframes": ["1h", "30m", "15m"], "min_align": 2,
+           "pivot_left": 2, "pivot_right": 2}
+    res = detect_rebound_setup(df4, df15, cfg=cfg)
+    assert res.matched is False
