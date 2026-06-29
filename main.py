@@ -787,6 +787,105 @@ def run_fib(
     return signals
 
 
+def run_rebound(
+    config: dict,
+    signal_config: SignalConfig,
+    top_n: int | None = None,
+    symbols_override: list[str] | None = None,
+) -> list[TradeSignal]:
+    """4h 筑底反弹扫描（rebound）。逆势，只做多，不套趋势门。"""
+    from scanner.rebound_detector import detect_rebound_setup
+
+    rb_cfg = config.get("rebound", {}) if isinstance(config.get("rebound"), dict) else {}
+    top_n = top_n or rb_cfg.get("top_n") or config.get("top_n", 20)
+    # rebound 自有评分尺度（检测器默认门槛 0.6），不沿用 accumulation 的 0.84 默认。
+    rb_min_score = rb_cfg.get("min_score", 0.6)
+    if rb_min_score != signal_config.min_score:
+        signal_config = replace(signal_config, min_score=rb_min_score)
+
+    if symbols_override:
+        symbols = symbols_override
+        print(f"[1/3] 使用指定的 {len(symbols)} 个交易对")
+    else:
+        print("[1/3] 获取Binance U本位永续与现货交集列表...")
+        symbols = fetch_futures_symbols()
+        print(f"       共 {len(symbols)} 个合约交易对")
+    if not symbols:
+        print("没有找到交易对。")
+        return []
+
+    print(f"[2/3] 拉取 4h(720) 与 15m(1500) K线（{len(symbols)}个交易对）...")
+    kl_4h = fetch_klines_batch(symbols, timeframe="4h", limit=720, delay=0.5)
+    kl_15m = fetch_klines_batch(symbols, timeframe="15m", limit=1500, delay=0.5)
+    print(f"       4h {len(kl_4h)} 个 / 15m {len(kl_15m)} 个")
+
+    print("[3/3] 筑底反弹检测中...")
+    matches = []
+    for symbol, df4 in kl_4h.items():
+        df15 = kl_15m.get(symbol)
+        setup = detect_rebound_setup(df4, df15, cfg=rb_cfg)
+        if not setup.matched:
+            continue
+        matches.append({
+            "symbol": symbol,
+            "price": float(df4["close"].iloc[-1]),
+            "drop_pct": round(setup.drop_pct, 4),
+            "volume_ratio": setup.climax_vol_ratio,
+            "window_days": 0,
+            "score": setup.score,
+            "signal_type": "筑底反弹",
+            "mode": "rebound",
+            "atr": calculate_atr(df4, period=signal_config.atr_period),
+            "fib_entry": setup.entry_price,
+            "fib_sl": setup.stop_loss_price,
+            "fib_tp": setup.take_profit_price,
+            "market_cap_m": 0,
+            "score_breakdown": setup.breakdown,
+        })
+    print(f"       筑底反弹命中 {len(matches)} 个")
+    if not matches:
+        print("\n未找到符合条件的筑底反弹形态。")
+        return []
+
+    ranked = rank_results(matches, top_n=top_n)
+
+    signals = generate_signals(ranked, signal_config, klines_map=kl_4h)
+    print(f"[信号] 评分≥{signal_config.min_score} 过滤: {len(ranked)} -> {len(signals)} 个")
+    if not signals:
+        print("\n没有达到信号门槛的币种。")
+        return []
+
+    scan_id = save_scan(signals, mode="rebound")
+    print(f"\n[跟踪] 本次扫描ID: {scan_id}，已记录 {len(signals)} 个信号")
+
+    table_data = []
+    for i, s in enumerate(signals, 1):
+        table_data.append([
+            i, s.symbol, s.signal_type,
+            f"{s.price:.4f}", f"{s.score:.2f}",
+            f"{s.entry_price:.4f}",
+            f"{s.stop_loss_price:.4f}" + (" [已收紧]" if s.sl_capped else ""),
+            f"{s.take_profit_price:.4f}",
+            s.hold_days,
+        ])
+    headers = ["排名", "币种", "类型", "价格", "评分", "入场价", "止损价", "止盈价", "持仓天数"]
+    print(f"\n找到 {len(signals)} 个筑底反弹信号:\n")
+    print(tabulate(table_data, headers=headers, tablefmt="simple"))
+
+    os.makedirs("results", exist_ok=True)
+    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    json_path = f"results/rebound_{ts}.json"
+    with open(json_path, "w") as f:
+        json.dump([{
+            "symbol": s.symbol, "signal_type": s.signal_type,
+            "price": s.price, "score": s.score,
+            "entry_price": s.entry_price, "stop_loss_price": s.stop_loss_price,
+            "take_profit_price": s.take_profit_price, "hold_days": s.hold_days,
+        } for s in signals], f, ensure_ascii=False, indent=2)
+    print(f"结果已保存到 {json_path}")
+    return signals
+
+
 def show_tracking():
     """显示所有跟踪中的币种"""
     tracked = get_tracked_symbols()

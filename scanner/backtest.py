@@ -16,8 +16,9 @@ RETURN_PERIODS = [1, 2, 3, 5, 7, 14, 30]
 MODE_ACCUMULATION = "accumulation"
 MODE_DIVERGENCE = "divergence"
 MODE_FIB = "fib"
+MODE_REBOUND = "rebound"
 
-VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE, MODE_FIB)
+VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE, MODE_FIB, MODE_REBOUND)
 
 
 @dataclass
@@ -337,6 +338,8 @@ def run_backtest(
         return _run_divergence_backtest(klines, config)
     if mode == MODE_FIB:
         return _run_fib_backtest(klines, config)
+    if mode == MODE_REBOUND:
+        return _run_rebound_backtest(klines, config)
     raise ValueError(f"unknown backtest mode: {mode}; valid={VALID_MODES}")
 
 
@@ -485,3 +488,8 @@ def format_stats(stats: dict) -> str:
         lines.append("")
 
     return "\n".join(lines)
+
+
+def _run_rebound_backtest(klines: dict, config: dict) -> list:
+    """占位：Task R6 实现完整滑窗逻辑。"""
+    return []
