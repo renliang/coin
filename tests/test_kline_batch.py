@@ -26,7 +26,13 @@ def stub_fetch(monkeypatch):
     """monkeypatch fetch_klines, 返回一个可控的 stub。"""
     calls: list[tuple[str, int]] = []
 
-    def fake_fetch(symbol: str, days: int = 30, use_futures: bool = True):
+    def fake_fetch(
+        symbol: str,
+        days: int = 30,
+        use_futures: bool = True,
+        timeframe: str = "1d",
+        limit: int | None = None,
+    ):
         calls.append((symbol, days))
         if symbol.startswith("BAD"):
             return None
@@ -60,7 +66,13 @@ def test_accepts_legacy_delay_kwarg(stub_fetch):
 def test_concurrent_faster_than_serial(monkeypatch):
     """并发路径下 N 个慢请求的总耗时应远小于 N * 单次耗时。"""
 
-    def slow_fetch(symbol: str, days: int = 30, use_futures: bool = True):
+    def slow_fetch(
+        symbol: str,
+        days: int = 30,
+        use_futures: bool = True,
+        timeframe: str = "1d",
+        limit: int | None = None,
+    ):
         time.sleep(0.1)
         return _df(days)
 

@@ -82,15 +82,30 @@ def fetch_futures_symbols() -> list[str]:
     return result
 
 
-def fetch_klines(symbol: str, days: int = 30, use_futures: bool = True) -> pd.DataFrame | None:
-    """从Binance拉取日K线数据。默认用合约K线（与交易标的一致）。"""
+def fetch_klines(
+    symbol: str,
+    days: int = 30,
+    use_futures: bool = True,
+    timeframe: str = "1d",
+    limit: int | None = None,
+) -> pd.DataFrame | None:
+    """从 Binance 拉取 K 线。默认日线、合约 K 线。
+
+    timeframe: 任意 ccxt 周期（"4h"/"8h"/"1d"…）。
+    limit: 取多少根；None 时按 days 估算。
+    丢弃最后一根未收盘 bar（open 距 now 不足一个完整周期），保证检测确定性。
+    """
     exchange = _get_binance_usdm() if use_futures else _get_exchange()
     fetch_symbol = symbol
     if use_futures and not symbol.endswith(":USDT"):
         fetch_symbol = f"{symbol}:USDT"
+    tf_sec = exchange.parse_timeframe(timeframe)
+    if limit is None:
+        limit = max(1, days * 86400 // tf_sec)
     try:
-        since = exchange.milliseconds() - days * 24 * 60 * 60 * 1000
-        ohlcv = exchange.fetch_ohlcv(fetch_symbol, timeframe="1d", since=since, limit=days)
+        now_ms = exchange.milliseconds()
+        since = now_ms - limit * tf_sec * 1000
+        ohlcv = exchange.fetch_ohlcv(fetch_symbol, timeframe=timeframe, since=since, limit=limit)
     except (ccxt.BadSymbol, ccxt.ExchangeError):
         return None
     except (ccxt.NetworkError, ccxt.RequestTimeout):
@@ -101,9 +116,10 @@ def fetch_klines(symbol: str, days: int = 30, use_futures: bool = True) -> pd.Da
 
     df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
-    # 丢弃当天未收盘的K线，避免实时数据波动影响检测结果
-    today = pd.Timestamp.utcnow().normalize().tz_localize(None)
-    df = df[df["timestamp"] < today].reset_index(drop=True)
+    # 丢弃未收盘 bar：bar open 距 now 不足一个完整周期者尚未收盘
+    now = pd.Timestamp(now_ms, unit="ms")
+    cutoff = now - pd.Timedelta(seconds=tf_sec)
+    df = df[df["timestamp"] <= cutoff].reset_index(drop=True)
     return df if len(df) > 0 else None
 
 
@@ -112,6 +128,8 @@ def fetch_klines_batch(
     days: int = 30,
     delay: float = 0.0,
     workers: int = 10,
+    timeframe: str = "1d",
+    limit: int | None = None,
 ) -> dict[str, pd.DataFrame]:
     """批量拉取多个交易对的K线。
 
@@ -131,7 +149,7 @@ def fetch_klines_batch(
         for i, symbol in enumerate(symbols, 1):
             if i % 50 == 1 or i == total:
                 logger.info("K线拉取进度: %d/%d，已获取%d个", i, total, len(results))
-            df = fetch_klines(symbol, days)
+            df = fetch_klines(symbol, days, timeframe=timeframe, limit=limit)
             if df is not None and len(df) >= 7:
                 results[symbol] = df
             if delay > 0:
@@ -140,7 +158,7 @@ def fetch_klines_batch(
 
     done = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch_klines, s, days): s for s in symbols}
+        futures = {pool.submit(fetch_klines, s, days, True, timeframe, limit): s for s in symbols}
         for fut in as_completed(futures):
             done += 1
             symbol = futures[fut]
