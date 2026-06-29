@@ -1,6 +1,6 @@
 """每日 Markdown 晨报 — 把 fib + divergence 的最新信号合并成一份可读报告。
 
-fib 为主策略优先展示，divergence 优先级往后；accumulation（天量回踩）已下线不再纳入。
+fib 为主策略优先展示，divergence 次、rebound（筑底反弹）往后；accumulation 已下线删除。
 
 数据流:
   scanner.db (今日 fib/divergence 最新扫描) + BTC EMA50 大盘状态 → Markdown → digests/YYYY-MM-DD.md
@@ -91,10 +91,11 @@ def _load_signals(min_rr: float = 0.0) -> tuple[list[dict], str, bool, dict]:
     """
     div = get_today_scans("divergence")
     fib = get_today_scans("fib")
+    reb = get_today_scans("rebound")
     today = datetime.now().strftime("%Y-%m-%d")
 
-    # fib 主策略优先、divergence 往后：同分时按此顺序排序。
-    _MODE_RANK = {"fib": 0, "divergence": 1, "accumulation": 2}
+    # fib 主策略优先、divergence 次、rebound 往后：同分时按此顺序排序。
+    _MODE_RANK = {"fib": 0, "divergence": 1, "rebound": 2}
 
     def pipeline(raw: list[dict]) -> tuple[list[dict], dict]:
         valid = [s for s in raw if _is_valid_signal(s)]
@@ -106,8 +107,8 @@ def _load_signals(min_rr: float = 0.0) -> tuple[list[dict], str, bool, dict]:
             "after_rr_filter": len(kept),
         }
 
-    if div or fib:
-        merged, counts = pipeline(fib + div)
+    if div or fib or reb:
+        merged, counts = pipeline(fib + div + reb)
         return merged, today, True, counts
 
     fallback, last_time = _fallback_latest_scan()
@@ -130,7 +131,7 @@ def _format_signal(rank: int, sig: dict) -> str:
     tp_pct = abs(tp - entry) / entry if entry > 0 else 0.0
     rr = tp_pct / sl_pct if sl_pct > 0 else 0.0
 
-    _MODE_TAG = {"accumulation": "「蓄力」", "divergence": "「背离」", "fib": "「斐波」"}
+    _MODE_TAG = {"divergence": "「背离」", "fib": "「斐波」", "rebound": "「反弹」"}
     tag = _MODE_TAG.get(mode, f"[{mode}]")
     label = tag + (f" {sig_type}" if sig_type else "")
     fmt = "${:,.6f}" if price < 1 else "${:,.4f}"

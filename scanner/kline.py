@@ -9,7 +9,6 @@ logger = logging.getLogger(__name__)
 
 _exchange = None
 _usdm = None
-_authed_usdm = None
 
 
 def _get_exchange(proxy: str = "") -> ccxt.binance:
@@ -32,28 +31,10 @@ def _get_binance_usdm(proxy: str = "") -> ccxt.binanceusdm:
     return _usdm
 
 
-def get_authed_usdm(api_key: str, api_secret: str, proxy: str = "") -> ccxt.binanceusdm:
-    """创建带 API Key 认证的币安 USDM 永续合约实例，用于下单。"""
-    global _authed_usdm
-    if _authed_usdm is None:
-        config = {
-            "apiKey": api_key,
-            "secret": api_secret,
-            "enableRateLimit": True,
-            "timeout": 30000,
-            "options": {"defaultType": "swap"},
-        }
-        if proxy:
-            config["httpsProxy"] = proxy
-        _authed_usdm = ccxt.binanceusdm(config)
-    return _authed_usdm
-
-
 def set_proxy(proxy: str):
-    global _exchange, _usdm, _authed_usdm
+    global _exchange, _usdm
     _exchange = None
     _usdm = None
-    _authed_usdm = None
     _get_exchange(proxy)
     _get_binance_usdm(proxy)
 

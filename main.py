@@ -12,10 +12,8 @@ from datetime import datetime
 import yaml
 from tabulate import tabulate
 
-from scanner.coingecko import fetch_market_caps, set_proxy as set_coingecko_proxy
 from scanner.kline import fetch_klines, fetch_klines_batch, fetch_futures_symbols, set_proxy as set_kline_proxy
-from scanner.detector import detect_pattern
-from scanner.scorer import score_result, score_result_detailed, rank_results
+from scanner.scorer import rank_results
 from scanner.tracker import save_scan, get_tracked_symbols, get_history, get_closed_trades
 from scanner.signal import SignalConfig, TradeSignal, generate_signals, calculate_atr
 from scanner.confirmation import confirm_signal
@@ -67,13 +65,12 @@ class ScheduleConfig:
 
 def load_config(
     path: str = "config.yaml",
-) -> tuple[dict, SignalConfig, TradingConfig, ScheduleConfig, dict, dict]:
+) -> tuple[dict, SignalConfig, TradingConfig, ScheduleConfig, dict]:
     with open(path) as f:
         raw = yaml.safe_load(f)
     proxy = (raw.get("proxy") or {}).get("https", "")
     if proxy:
         set_kline_proxy(proxy)
-        set_coingecko_proxy(proxy)
         print(f"[代理] 使用 {proxy}")
     sig = raw.get("signal", {})
     signal_config = SignalConfig(
@@ -94,6 +91,8 @@ def load_config(
         scanner_cfg["divergence"] = raw["divergence"]
     if "fib" in raw:
         scanner_cfg["fib"] = raw["fib"]
+    if "rebound" in raw:
+        scanner_cfg["rebound"] = raw["rebound"]
 
     # trading config
     t = raw.get("trading", {})
@@ -124,289 +123,18 @@ def load_config(
         scan_cron_hours=s.get("scan_cron_hours", "0,4,8,12,16,20"),
     )
 
-    # sentiment config
-    sentiment_cfg = dict(raw.get("sentiment", {}))
-    if "enabled" not in sentiment_cfg:
-        sentiment_cfg["enabled"] = False
-    if "weights" not in sentiment_cfg:
-        sentiment_cfg["weights"] = {"twitter": 0.3, "telegram": 0.2, "news": 0.3, "onchain": 0.2}
-    if "boost_range" not in sentiment_cfg:
-        sentiment_cfg["boost_range"] = 0.2
-
     # portfolio config
     portfolio_cfg = dict(raw.get("portfolio", {}))
     if "enabled" not in portfolio_cfg:
         portfolio_cfg["enabled"] = False
 
-    scanner_cfg["_sentiment_config"] = sentiment_cfg
-
-    return scanner_cfg, signal_config, trading_config, schedule_config, sentiment_cfg, portfolio_cfg
-
-
-def run(config: dict, signal_config: SignalConfig, top_n: int | None = None, symbols_override: list[str] | None = None):
-    top_n = top_n or config.get("top_n", 20)
-    max_market_cap = config.get("max_market_cap", 100_000_000)
-
-    # accumulation 可单独设置 min_score（否则沿用 signal.min_score 主阈值）
-    accum_min_score = config.get("min_score")
-    if accum_min_score is not None and accum_min_score != signal_config.min_score:
-        signal_config = replace(signal_config, min_score=accum_min_score)
-
-    # Step 1: 获取交易对列表（Binance U本位永续 base ∩ Binance 现货）
-    if symbols_override:
-        symbols = symbols_override
-        print(f"[1/4] 使用指定的 {len(symbols)} 个交易对")
-    else:
-        print(f"[1/4] 获取Binance U本位永续与现货交集列表...")
-        symbols = fetch_futures_symbols()
-        print(f"       共 {len(symbols)} 个合约交易对")
-
-    if not symbols:
-        print("没有找到交易对。")
-        return
-
-    # 大盘过滤: 蓄力 [0.65, 0.75) 在 BTC > EMA(btc_ema) 时 3d 胜率 +8.4%, 7d +11.4%
-    # 依据 2026-05-11 365d 数据: accumulation 是顺势形态, 整段 ≥btc_filter_min_score 都启用
-    btc_filter = bool(config.get("btc_filter", False))
-    btc_ema = int(config.get("btc_ema", 50))
-    btc_filter_min_score = float(config.get("btc_filter_min_score", 0.65))
-    btc_bullish = True
-    if btc_filter:
-        btc_df_full = fetch_klines("BTC/USDT", days=max(btc_ema * 2, 120))
-        if btc_df_full is None or len(btc_df_full) < btc_ema:
-            print(f"[accumulation] btc_filter 开启但无 BTC 数据(或不足 {btc_ema} 天),退化为不过滤")
-        else:
-            btc_close = btc_df_full["close"].astype(float)
-            ema_val = float(btc_close.ewm(span=btc_ema, adjust=False).mean().iloc[-1])
-            btc_bullish = float(btc_close.iloc[-1]) > ema_val
-            regime = "牛市(BTC>EMA)" if btc_bullish else "熊市(BTC<EMA)"
-            print(f"[accumulation] BTC EMA({btc_ema}) 状态: {regime}, 过滤阈值 score≥{btc_filter_min_score}")
-
-    # Step 2: 拉K线
-    print(f"[2/4] 从Binance拉取K线数据（{len(symbols)}个交易对）...")
-    klines = fetch_klines_batch(symbols, days=30, delay=0.5)
-    print(f"       成功获取 {len(klines)} 个交易对的K线")
-
-    # Step 3: 形态检测 + 评分
-    print("[3/4] 形态检测中...")
-    matches = []
-    suppressed = 0
-    for symbol, df in klines.items():
-        detection = detect_pattern(
-            df,
-            window_min_days=config.get("window_min_days", 7),
-            window_max_days=config.get("window_max_days", 14),
-            volume_ratio=config.get("volume_ratio", 0.5),
-            drop_min=config.get("drop_min", 0.05),
-            drop_max=config.get("drop_max", 0.15),
-            max_daily_change=config.get("max_daily_change", 0.05),
-        )
-        if not detection.matched:
-            continue
-        breakdown = score_result_detailed(
-            detection,
-            drop_min=config.get("drop_min", 0.05),
-            drop_max=config.get("drop_max", 0.15),
-            max_daily_change=config.get("max_daily_change", 0.05),
-        )
-        # 分级 BTC 过滤: 只对 score >= btc_filter_min_score 的高分要求 BTC 牛市
-        if btc_filter and not btc_bullish and breakdown.total >= btc_filter_min_score:
-            suppressed += 1
-            continue
-        # 当日收盘价（K线最后一根）
-        price = float(df["close"].iloc[-1])
-        atr = calculate_atr(df, period=signal_config.atr_period)
-        matches.append({
-            "symbol": symbol,
-            "price": price,
-            "drop_pct": detection.drop_pct,
-            "volume_ratio": detection.volume_ratio,
-            "window_days": detection.window_days,
-            "score": breakdown.total,
-            "atr": atr,
-            "r_squared": detection.r_squared,
-            "max_daily_pct": detection.max_daily_pct,
-            "score_breakdown": breakdown.to_dict(),
-        })
-
-    if suppressed:
-        print(f"       BTC 大盘过滤拦截 {suppressed} 个高分蓄力信号")
-    print(f"       形态命中 {len(matches)} 个")
-
-    if not matches:
-        print("\n未找到符合底部蓄力形态的币种。")
-        return
-
-    # Step 4: 市值过滤
-    skip_cap = config.get("skip_market_cap_filter", False)
-    if not symbols_override and not skip_cap:
-        base_symbols = [m["symbol"].split("/")[0] for m in matches]
-        print(f"[4/4] 查询 {len(base_symbols)} 个命中币种的市值...")
-        market_caps = fetch_market_caps(base_symbols, page_delay=config.get("page_delay", 30))
-        for m in matches:
-            base = m["symbol"].split("/")[0]
-            m["market_cap_m"] = market_caps.get(base, 0) / 1e6
-        before = len(matches)
-        matches = [m for m in matches if 0 < m["market_cap_m"] <= max_market_cap / 1e6]
-        print(f"       市值过滤: {before} -> {len(matches)} 个 (< ${max_market_cap / 1e6:.0f}M)")
-    else:
-        print("[4/4] 跳过市值过滤")
-        for m in matches:
-            m["market_cap_m"] = 0
-
-    if not matches:
-        print("\n过滤后没有符合条件的币种。")
-        return
-
-    ranked = rank_results(matches, top_n=top_n)
-
-    # 确认层过滤 + 加分
-    if signal_config.confirmation:
-        confirmed = []
-        filtered_names = []
-        for m in ranked:
-            result = confirm_signal(klines[m["symbol"]], "long", signal_config.confirmation_min_pass)
-            if result.passed:
-                m["base_score"] = m["score"]
-                m["confirm_bonus"] = result.bonus
-                m["score"] = round(m["base_score"] + result.bonus, 4)
-                confirmed.append(m)
-            else:
-                filtered_names.append(m["symbol"])
-        if filtered_names:
-            print(f"[确认] {len(ranked)} -> {len(confirmed)} 个 (过滤: {', '.join(filtered_names[:5])}{'...' if len(filtered_names) > 5 else ''})")
-        ranked = confirmed
-        # 按新分数重新排序
-        ranked.sort(key=lambda x: x["score"], reverse=True)
-
-    if not ranked:
-        print("\n确认层过滤后没有剩余信号。")
-        return
-
-    # 信号过滤
-    signals = generate_signals(ranked, signal_config, klines_map=klines)
-    band_label = f"评分≥{signal_config.min_score}"
-    if signal_config.max_score is not None:
-        band_label += f" 且 <{signal_config.max_score}"
-    print(f"[信号] {band_label} 过滤: {len(ranked)} -> {len(signals)} 个")
-
-    if not signals:
-        print("\n没有达到信号门槛的币种。")
-        return
-
-    # 舆情评分加成
-    sentiment_config = config.get("_sentiment_config", {})
-    if sentiment_config.get("enabled"):
-        from sentiment.store import query_latest_signal
-        from sentiment.aggregator import compute_boost
-        from sentiment.models import SentimentSignal
-        from dataclasses import replace as dc_replace
-        boost_range = sentiment_config.get("boost_range", 0.2)
-        boosted = []
-        for sig in signals:
-            latest = query_latest_signal(sig.symbol)
-            if latest:
-                sent_sig = SentimentSignal(symbol=latest.symbol, score=latest.score,
-                    direction=latest.direction, confidence=latest.confidence)
-                boost = compute_boost(sent_sig, boost_range)
-                new_score = max(0.0, min(1.0, sig.score * (1 + boost)))
-                boosted.append(dc_replace(sig, score=new_score))
-            else:
-                boosted.append(sig)
-        signals = boosted
-
-    # 保存到数据库（存信号，含点位）
-    scan_id = save_scan(signals)
-    print(f"\n[跟踪] 本次扫描ID: {scan_id}，已记录 {len(signals)} 个信号")
-
-    # 记录信号到 feedback 表
-    try:
-        from scanner.optimize.feedback import ensure_outcomes_table, record_signal_outcome
-        from scanner.optimize.feature_engine import extract_features
-        import json as _json
-
-        ensure_outcomes_table()
-        btc_df = fetch_klines("BTC/USDT", days=30)
-        today = datetime.now().strftime("%Y-%m-%d")
-        ranked_map = {m["symbol"]: m for m in ranked}
-        for s in signals:
-            df = klines.get(s.symbol) if klines else None
-            if df is None:
-                continue
-            m = ranked_map.get(s.symbol, {})
-            match_dict = {
-                "symbol": s.symbol, "score": s.score,
-                "volume_ratio": s.volume_ratio, "drop_pct": s.drop_pct,
-                "r_squared": m.get("r_squared", 0),
-                "max_daily_pct": m.get("max_daily_pct", 0),
-                "window_days": s.window_days,
-            }
-            features = extract_features(match_dict, df, btc_df)
-            record_signal_outcome(
-                db_path=os.environ.get("COIN_DB_PATH", "scanner.db"),
-                scan_result_id=None, symbol=s.symbol,
-                signal_date=today, signal_price=s.price,
-                features_json=_json.dumps(features),
-                btc_price=float(btc_df["close"].iloc[-1]) if btc_df is not None else 0,
-            )
-    except Exception as e:
-        print(f"[feedback] 记录失败（不影响扫描）: {e}")
-
-    # 输出交易建议表格
-    table_data = []
-    for i, s in enumerate(signals, 1):
-        entry_tag = " [SR]" if s.entry_method == "support_resistance" else " [SD]"
-        table_data.append([
-            i,
-            s.symbol,
-            f"{s.price:.4f}",
-            f"{s.score:.2f}",
-            f"{s.entry_price:.4f}" + entry_tag,
-            f"{s.stop_loss_price:.4f}" + (" [已收紧]" if s.sl_capped else ""),
-            f"{s.take_profit_price:.4f}",
-            s.hold_days,
-        ])
-
-    headers = ["排名", "币种", "价格", "评分", "入场价", "止损价", "止盈价", "持仓天数"]
-    print(f"\n找到 {len(signals)} 个交易信号（止损{signal_config.stop_loss:.0%} / 止盈{signal_config.take_profit:.0%} / 持仓{signal_config.hold_days}天）:\n")
-    print(tabulate(table_data, headers=headers, tablefmt="simple"))
-
-    # 保存文件
-    os.makedirs("results", exist_ok=True)
-    ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-    json_data = [
-        {
-            "symbol": s.symbol,
-            "price": s.price,
-            "score": s.score,
-            "entry_price": s.entry_price,
-            "stop_loss_price": s.stop_loss_price,
-            "take_profit_price": s.take_profit_price,
-            "hold_days": s.hold_days,
-            "drop_pct": s.drop_pct,
-            "volume_ratio": s.volume_ratio,
-            "window_days": s.window_days,
-        }
-        for s in signals
-    ]
-    json_path = f"results/{ts}.json"
-    with open(json_path, "w") as f:
-        json.dump(json_data, f, ensure_ascii=False, indent=2)
-    txt_path = f"results/{ts}.txt"
-    with open(txt_path, "w") as f:
-        f.write(f"扫描时间: {ts}\n")
-        f.write(f"信号参数: 止损{signal_config.stop_loss:.0%} / 止盈{signal_config.take_profit:.0%} / 持仓{signal_config.hold_days}天\n")
-        f.write(f"找到 {len(signals)} 个交易信号:\n\n")
-        f.write(tabulate(table_data, headers=headers, tablefmt="simple"))
-        f.write("\n")
-    print(f"结果已保存到 {json_path} 和 {txt_path}")
+    return scanner_cfg, signal_config, trading_config, schedule_config, portfolio_cfg
 
 
 def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None = None, symbols_override: list[str] | None = None) -> list[TradeSignal]:
     from scanner.divergence import detect_divergence
     div_cfg = config.get("divergence", {}) if isinstance(config.get("divergence"), dict) else {}
     top_n = top_n or div_cfg.get("top_n") or config.get("top_n", 20)
-    max_market_cap = config.get("max_market_cap", 100_000_000)
 
     # divergence 可单独设置 min_score / max_score(否则沿用 signal.* 主阈值)。
     # max_score 用于剔除极高分(校准发现 score>0.75 区间反向劣化)。
@@ -420,9 +148,9 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     # Step 1: 获取交易对列表
     if symbols_override:
         symbols = symbols_override
-        print(f"[1/4] 使用指定的 {len(symbols)} 个交易对")
+        print(f"[1/3] 使用指定的 {len(symbols)} 个交易对")
     else:
-        print(f"[1/4] 获取Binance U本位永续与现货交集列表...")
+        print(f"[1/3] 获取Binance U本位永续与现货交集列表...")
         symbols = fetch_futures_symbols()
         print(f"       共 {len(symbols)} 个合约交易对")
 
@@ -431,7 +159,7 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
         return []
 
     # Step 2: 拉K线（背离模式需要90天）
-    print(f"[2/4] 从Binance拉取K线数据（{len(symbols)}个交易对，90天）...")
+    print(f"[2/3] 从Binance拉取K线数据（{len(symbols)}个交易对，90天）...")
     klines = fetch_klines_batch(symbols, days=90, delay=0.5)
     print(f"       成功获取 {len(klines)} 个交易对的K线")
 
@@ -460,7 +188,7 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     # Step 3: 背离检测
     # direction: bullish_only / bearish_only / both(默认)。源头守卫跳过不需要的方向。
     direction = div_cfg.get("direction", "both")
-    print("[3/4] MACD背离检测中...")
+    print("[3/3] MACD背离检测中...")
     matches = []
     suppressed_bullish = 0
     for symbol, df in klines.items():
@@ -494,27 +222,6 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
 
     if not matches:
         print("\n未找到MACD背离的币种。")
-        return []
-
-    # Step 4: 市值过滤
-    skip_cap = config.get("skip_market_cap_filter", False)
-    if not symbols_override and not skip_cap:
-        base_symbols = [m["symbol"].split("/")[0] for m in matches]
-        print(f"[4/4] 查询 {len(base_symbols)} 个命中币种的市值...")
-        market_caps = fetch_market_caps(base_symbols, page_delay=config.get("page_delay", 30))
-        for m in matches:
-            base = m["symbol"].split("/")[0]
-            m["market_cap_m"] = market_caps.get(base, 0) / 1e6
-        before = len(matches)
-        matches = [m for m in matches if 0 < m["market_cap_m"] <= max_market_cap / 1e6]
-        print(f"       市值过滤: {before} -> {len(matches)} 个 (< ${max_market_cap / 1e6:.0f}M)")
-    else:
-        print("[4/4] 跳过市值过滤")
-        for m in matches:
-            m["market_cap_m"] = 0
-
-    if not matches:
-        print("\n过滤后没有符合条件的币种。")
         return []
 
     ranked = rank_results(matches, top_n=top_n)
@@ -553,27 +260,6 @@ def run_divergence(config: dict, signal_config: SignalConfig, top_n: int | None 
     if not signals:
         print("\n没有达到信号门槛的币种。")
         return []
-
-    # 舆情评分加成
-    sentiment_config = config.get("_sentiment_config", {})
-    if sentiment_config.get("enabled"):
-        from sentiment.store import query_latest_signal
-        from sentiment.aggregator import compute_boost
-        from sentiment.models import SentimentSignal
-        from dataclasses import replace as dc_replace
-        boost_range = sentiment_config.get("boost_range", 0.2)
-        boosted = []
-        for sig in signals:
-            latest = query_latest_signal(sig.symbol)
-            if latest:
-                sent_sig = SentimentSignal(symbol=latest.symbol, score=latest.score,
-                    direction=latest.direction, confidence=latest.confidence)
-                boost = compute_boost(sent_sig, boost_range)
-                new_score = max(0.0, min(1.0, sig.score * (1 + boost)))
-                boosted.append(dc_replace(sig, score=new_score))
-            else:
-                boosted.append(sig)
-        signals = boosted
 
     # 保存到数据库（存信号，含点位）
     scan_id = save_scan(signals, mode="divergence")
@@ -934,15 +620,14 @@ def run_backtest_cli(
     config: dict,
     signal_config: SignalConfig,
     days: int,
-    mode: str = "accumulation",
+    mode: str = "fib",
     symbols_override: list[str] | None = None,
     verify_signal: bool = False,
-    run_sensitivity: bool = False,
 ):
     """运行回测：拉取历史K线，滑动窗口检测，统计收益。
 
     Args:
-        mode: accumulation | divergence
+        mode: divergence | fib | rebound
     """
     from scanner.backtest import (
         run_backtest,
@@ -951,11 +636,6 @@ def run_backtest_cli(
         compute_signal_verification_splits,
         format_signal_verification,
         VALID_MODES,
-    )
-    from scanner.sensitivity import (
-        run_scanner_sensitivity_grid,
-        format_sensitivity_table,
-        sensitivity_market_cap_note,
     )
 
     if mode not in VALID_MODES:
@@ -978,7 +658,7 @@ def run_backtest_cli(
         return
 
     # Step 2: 拉取历史K线
-    if mode == "fib":
+    if mode in ("fib", "rebound"):
         bars = min(days * 6, 1500)  # 4h：每天 6 根，Binance fetch_ohlcv 单次上限 1500
         print(f"[2/3] 从Binance拉取 4h K线（约{days}天≈{bars}根，{len(symbols)}个交易对）...")
         klines = fetch_klines_batch(symbols, timeframe="4h", limit=bars, delay=0.5)
@@ -1008,15 +688,6 @@ def run_backtest_cli(
             period=period,
         )
         print("\n" + format_signal_verification(sv))
-
-    if run_sensitivity:
-        if mode != "accumulation":
-            print(f"\n[skip] 参数敏感性表仅支持 accumulation 模式 (当前 mode={mode})")
-        else:
-            grid = run_scanner_sensitivity_grid(klines, base_config=config)
-            print("\n=== 参数敏感性（命中数，同一批 K 线）===\n")
-            print(format_sensitivity_table(grid))
-            print("\n" + sensitivity_market_cap_note(config.get("skip_market_cap_filter", False)))
 
     # 保存结果
     os.makedirs("results", exist_ok=True)
@@ -1057,117 +728,17 @@ def run_backtest_cli(
     print(f"结果已保存到 {json_path} 和 {txt_path}")
 
 
-def execute_trading_pipeline(
-    signals: list[TradeSignal],
-    trading_config: TradingConfig,
-) -> None:
-    """交易管线：仓位过滤 → 计算仓位 → 下单执行。"""
-    import logging
-    from scanner.kline import get_authed_usdm
-    from scanner.trader.sizing import get_max_leverage, calculate_leverage, calculate_position, clamp_fixed_leverage
-    from scanner.trader.position import filter_signals
-    from scanner.trader.executor import execute_trade
-
-    logger = logging.getLogger("trader")
-
-    api_key = trading_config.get_api_key()
-    api_secret = trading_config.get_api_secret()
-    if not api_key or not api_secret:
-        logger.error("[交易] API Key 未配置，跳过自动下单")
-        print("[交易] API Key 未配置，跳过自动下单。请设置环境变量 BINANCE_API_KEY 和 BINANCE_API_SECRET")
-        return
-
-    # 获取代理（复用已配置的）
-    from scanner.kline import _authed_usdm, _usdm
-    proxy = ""
-    if _usdm and hasattr(_usdm, "httpsProxy"):
-        proxy = _usdm.httpsProxy or ""
-    exchange = get_authed_usdm(api_key, api_secret, proxy)
-
-    # 仓位过滤
-    try:
-        filtered = filter_signals(exchange, signals, trading_config.max_positions)
-    except Exception as e:
-        logger.error("[交易] 仓位查询失败: %s，跳过本轮下单", e)
-        print(f"[交易] 仓位查询失败: {e}，跳过本轮下单")
-        return
-
-    if not filtered:
-        print("[交易] 无可开仓信号（已持有或仓位已满）")
-        return
-
-    print(f"[交易] 准备下单: {len(filtered)} 个信号")
-
-    # 查询余额
-    try:
-        balance_info = exchange.fetch_balance()
-        available = float(balance_info.get("free", {}).get("USDT", 0))
-        print(f"[交易] 可用余额: {available:.2f} USDT")
-    except Exception as e:
-        logger.error("[交易] 余额查询失败: %s", e)
-        print(f"[交易] 余额查询失败: {e}")
-        return
-
-    # 逐个下单
-    success_count = 0
-    for signal in filtered:
-        stop_distance = abs(signal.entry_price - signal.stop_loss_price) / signal.entry_price
-        exchange_max = get_max_leverage(exchange, signal.symbol)
-        if trading_config.fixed_leverage > 0:
-            # 固定杠杆模式：止损距离过大(会先爆仓)时 clamp 返回 0 跳过
-            leverage = clamp_fixed_leverage(
-                stop_distance,
-                trading_config.fixed_leverage,
-                trading_config.safety_factor,
-                exchange_max,
-            )
-        else:
-            leverage = calculate_leverage(
-                stop_distance=stop_distance,
-                score=signal.score,
-                safety_factor=trading_config.safety_factor,
-                max_leverage=trading_config.max_leverage,
-                exchange_max=exchange_max,
-                score_leverage=trading_config.score_leverage,
-            )
-        if leverage < 1:
-            logger.warning("[%s] 止损距离 %.1f%% 过大，安全杠杆<1，跳过", signal.symbol, stop_distance * 100)
-            print(f"[交易] {signal.symbol} 止损距离 {stop_distance:.1%} 过大，跳过")
-            continue
-        amount = calculate_position(
-            balance=available,
-            price=signal.entry_price,
-            score=signal.score,
-            leverage=leverage,
-            score_sizing=trading_config.score_sizing,
-            fixed_pct=trading_config.fixed_position_pct or None,
-        )
-        if amount <= 0:
-            logger.warning("[%s] 计算仓位为 0，跳过", signal.symbol)
-            continue
-
-        logger.info("[%s] 止损距离=%.1f%%, 杠杆=%dx (安全上限=%dx, 交易所=%dx)",
-                    signal.symbol, stop_distance * 100, leverage,
-                    min(int(1 / (stop_distance * trading_config.safety_factor)), trading_config.max_leverage),
-                    exchange_max)
-        ok = execute_trade(exchange, signal, amount, leverage)
-        if ok:
-            success_count += 1
-            margin_used = (amount * signal.entry_price) / leverage
-            available -= margin_used
-
-    print(f"[交易] 完成: 成功 {success_count}/{len(filtered)} 笔")
-
-
 def run_serve(
     config: dict,
     signal_config: SignalConfig,
     trading_config: TradingConfig,
     schedule_config: ScheduleConfig,
-    sentiment_config: dict | None = None,
     portfolio_config: dict | None = None,
 ) -> None:
-    """常驻模式：APScheduler 定时扫描 + 自动下单 + 订单监控。"""
+    """常驻模式：APScheduler 定时扫描 + 生成晨报 + 钉钉推送（只推荐，不下单）。
+
+    trading_config 仅为兼容保留，不再用于下单（直连币安下单链路已移除）。
+    """
     import logging
     import signal
     from apscheduler.schedulers.blocking import BlockingScheduler
@@ -1195,22 +766,16 @@ def run_serve(
     from datetime import datetime, timedelta
     hour, minute = map(int, schedule_config.scan_time.split(":"))
 
-    def _scan_all_modes() -> list:
-        """跑 fib（主）+ divergence（次）扫描，返回 fib signals 列表用于下单。
+    def _scan_all_modes() -> None:
+        """跑 fib + divergence + rebound 三个模式扫描，结果入库供晨报展示。
 
-        fib 为主策略，先跑；divergence 优先级往后，仅扫描入库供晨报展示，不再驱动下单。
-        accumulation（天量回踩/蓄力）已下线，不再扫描。
+        所有模式只产出推荐，不下单。accumulation 已下线删除。
         """
-        fib_signals = []
-        try:
-            fib_signals = run_fib(config, signal_config)
-        except Exception as e:
-            logger.error("fib 扫描异常: %s", e)
-        try:
-            run_divergence(config, signal_config)
-        except Exception as e:
-            logger.error("divergence 扫描异常: %s", e)
-        return fib_signals or []
+        for name, fn in (("fib", run_fib), ("divergence", run_divergence), ("rebound", run_rebound)):
+            try:
+                fn(config, signal_config)
+            except Exception as e:
+                logger.error("%s 扫描异常: %s", name, e)
 
     def _generate_digest_safe() -> None:
         """扫描后生成晨报。失败不影响主流程。"""
@@ -1240,65 +805,29 @@ def run_serve(
             logger.error("[dingtalk] 推送异常: %s", e)
 
     def startup_scan():
-        """容器启动立即跑：只刷数据，不下单（避免每次重启重复挂单）。"""
-        logger.info("=== 启动扫描开始（fib + divergence，仅刷数据不下单）===")
+        """容器启动立即跑：扫描 + 生成晨报（启动不推送，避免重启刷屏）。"""
+        logger.info("=== 启动扫描开始（fib + divergence + rebound，只推荐）===")
         _scan_all_modes()
         _generate_digest_safe()
         logger.info("=== 启动扫描结束 ===")
 
     def daily_scan():
-        """每天 cron 触发：扫描 + fib top N 下单（N=max_positions） + 晨报。"""
-        logger.info("=== 定时扫描开始（fib + divergence + 下单 + 晨报）===")
-        fib_signals = _scan_all_modes()
-
-        if fib_signals and trading_config.enabled:
-            top_n = trading_config.daily_top_n or trading_config.max_positions
-            top_signals = sorted(fib_signals, key=lambda s: s.score, reverse=True)[:top_n]
-            logger.info("fib 信号 %d 个，挂单 top %d (按 score 排序)", len(fib_signals), len(top_signals))
-            execute_trading_pipeline(top_signals, trading_config)
-        elif not trading_config.enabled:
-            logger.info("trading.enabled=false，仅扫描不下单")
-
+        """每 4h cron 触发：扫描全模式 → 生成晨报 → 推送钉钉（只推荐，不下单）。"""
+        logger.info("=== 定时扫描开始（fib + divergence + rebound + 晨报 + 钉钉）===")
+        _scan_all_modes()
         _generate_digest_safe()
         _push_dingtalk_safe()
         logger.info("=== 定时扫描结束 ===")
 
-    # 启动时立即跑一次（避免进程在 08:10 之后启动导致当天扫描被跳过，但不下单）
+    # 启动时立即跑一次（避免进程在收盘后启动导致当天扫描被跳过）
     scheduler.add_job(startup_scan, "date",
                       run_date=datetime.now() + timedelta(seconds=10),
                       id="startup_scan")
     scheduler.add_job(daily_scan, "cron",
                       hour=schedule_config.scan_cron_hours, minute=minute,
                       id="daily_scan")
-    logger.info("定时扫描已注册: 启动后10秒执行一次（仅扫描），之后每 4h (%s) 第 %d 分扫描+下单",
+    logger.info("定时扫描已注册: 启动后10秒执行一次，之后每 4h (%s) 第 %d 分扫描+晨报+钉钉",
                 schedule_config.scan_cron_hours, minute)
-
-    # 订单监控任务
-    if trading_config.enabled:
-        def scheduled_monitor():
-            try:
-                from scanner.kline import get_authed_usdm
-                from scanner.trader.monitor import run_monitor_cycle
-                api_key = trading_config.get_api_key()
-                api_secret = trading_config.get_api_secret()
-                if not api_key or not api_secret:
-                    return
-                from scanner.kline import _usdm
-                proxy = ""
-                if _usdm and hasattr(_usdm, "httpsProxy"):
-                    proxy = _usdm.httpsProxy or ""
-                exchange = get_authed_usdm(api_key, api_secret, proxy)
-                run_monitor_cycle(exchange, trading_config.order_timeout_minutes)
-            except Exception as e:
-                logger.error("订单监控异常: %s", e)
-
-        scheduler.add_job(
-            scheduled_monitor,
-            "interval",
-            seconds=schedule_config.monitor_interval,
-            id="order_monitor",
-        )
-        logger.info("订单监控已注册: 每 %d 秒", schedule_config.monitor_interval)
 
     # 信号生命周期刷新任务（每 5 分钟）
     def scheduled_lifecycle():
@@ -1316,19 +845,13 @@ def run_serve(
     scheduler.add_job(scheduled_lifecycle, "interval", minutes=5, id="lifecycle_refresh")
     logger.info("信号生命周期刷新已注册: 每 5 分钟")
 
-    if sentiment_config and sentiment_config.get("enabled"):
-        interval = sentiment_config.get("news", {}).get("interval_minutes", 15)
-        scheduler.add_job(run_sentiment_scan, "interval", minutes=interval,
-            args=[sentiment_config], id="sentiment_scan")
-        logger.info("舆情采集已注册: 每 %d 分钟", interval)
-
     if portfolio_config and portfolio_config.get("enabled"):
         scheduler.add_job(run_portfolio_rebalance, "cron",
             day_of_week="mon", hour=8, minute=0,
             args=[portfolio_config], id="portfolio_rebalance")
         logger.info("组合再平衡已注册: 每周一 08:00")
 
-    print(f"[serve] 常驻模式启动 — 扫描时间: {schedule_config.scan_time}, 交易: {'开启' if trading_config.enabled else '关闭'}")
+    print(f"[serve] 常驻模式启动 — 扫描时间: {schedule_config.scan_time}（只推荐 + 钉钉推送，不下单）")
     print("[serve] 按 Ctrl+C 退出")
 
     try:
@@ -1361,11 +884,12 @@ def run_optimize_cli(
     signal_config: SignalConfig,
     days: int = 180,
     symbols_override: list[str] | None = None,
-    mode: str = "accumulation",
+    mode: str = "fib",
 ) -> None:
-    """运行 Optuna 参数优化，基于回测数据搜索最优参数后写入 config.yaml。"""
-    from scanner.backtest import run_backtest, compute_stats, format_stats
-    from scanner.optimize.param_optimizer import optimize_params
+    """运行 Optuna 参数优化（仅 fib），基于回测数据搜索最优参数后写入 fib_optimized.json。"""
+    if mode != "fib":
+        print(f"[optimize] 仅支持 fib 模式参数优化（当前 mode={mode}）。")
+        return
 
     # 1. 获取交易对 + K线
     if symbols_override:
@@ -1419,58 +943,6 @@ def run_optimize_cli(
         print(f"\n[optimize] 验收通过，已写入 {path}")
         return
 
-    # 2. 回测
-    print("[optimize] 运行回测（滑动窗口）...")
-    hits = run_backtest(klines, config)
-    print(f"[optimize] 总命中 {len(hits)} 次形态")
-
-    if not hits:
-        print("[optimize] 历史数据中未检测到底部蓄力形态，无法优化。")
-        return
-
-    stats = compute_stats(hits)
-    print(f"\n[optimize] 基准回测统计:\n{format_stats(stats)}")
-
-    # 3. Optuna 参数搜索
-    print("\n[optimize] 开始 Optuna 参数搜索（n_trials=200）...")
-    result = optimize_params(hits, n_trials=200)
-    print("\n[optimize] ===== 最优参数 =====")
-    print(f"  drop_min:           {result.drop_min:.4f}")
-    print(f"  drop_max:           {result.drop_max:.4f}")
-    print(f"  max_daily_change:   {result.max_daily_change:.4f}")
-    print(f"  min_score:          {result.min_score:.4f}")
-    print(f"  w_volume:           {result.w_volume:.4f}")
-    print(f"  w_drop:             {result.w_drop:.4f}")
-    print(f"  w_trend:            {result.w_trend:.4f}")
-    print(f"  w_slow:             {result.w_slow:.4f}")
-    print(f"  validation_win_rate:    {result.validation_win_rate:.4f}")
-    print(f"  validation_mean_return: {result.validation_mean_return:.4f}")
-    print(f"  objective_value:        {result.objective_value:.4f}")
-
-    # 4. 写入 config.yaml 的 optimized 段
-    cfg_path = "config.yaml"
-    try:
-        with open(cfg_path) as f:
-            raw = yaml.safe_load(f) or {}
-        raw["optimized"] = {
-            "drop_min": round(result.drop_min, 4),
-            "drop_max": round(result.drop_max, 4),
-            "max_daily_change": round(result.max_daily_change, 4),
-            "min_score": round(result.min_score, 4),
-            "w_volume": round(result.w_volume, 4),
-            "w_drop": round(result.w_drop, 4),
-            "w_trend": round(result.w_trend, 4),
-            "w_slow": round(result.w_slow, 4),
-            "validation_win_rate": round(result.validation_win_rate, 4),
-            "validation_mean_return": round(result.validation_mean_return, 4),
-            "objective_value": round(result.objective_value, 4),
-        }
-        with open(cfg_path, "w") as f:
-            yaml.dump(raw, f, allow_unicode=True, default_flow_style=False)
-        print(f"\n[optimize] 最优参数已写入 {cfg_path} 的 optimized 段")
-    except Exception as e:
-        print(f"[optimize] 写入 config.yaml 失败: {e}")
-
 
 def run_retrain_cli() -> None:
     """收集信号反馈并重训练 ML 模型。"""
@@ -1500,14 +972,13 @@ def run_retrain_cli() -> None:
         print("[retrain] 请先运行扫描积累信号，待 return_7d 回填后再重训练。")
 
 
-def run_optimize_report_cli(mode: str = "accumulation") -> None:
+def run_optimize_report_cli(mode: str = "fib") -> None:
     """查看当前最优参数和模型表现。"""
-    if mode == "fib":
-        from scanner.optimize.fib_optimizer import load_fib_params
-        p = load_fib_params()
-        if p is None:
-            print("[optimize] 尚未运行过 optimize run --mode fib，无 fib_optimized.json。")
-            return
+    from scanner.optimize.fib_optimizer import load_fib_params
+    p = load_fib_params()
+    if p is None:
+        print("[optimize] 尚未运行过 optimize run --mode fib，无 fib_optimized.json。")
+    else:
         print("===== fib 最优参数 =====")
         print(f"  权重 pa/fib/vol/struct = {p.w_pa:.3f}/{p.w_fib:.3f}/{p.w_vol:.3f}/{p.w_struct:.3f}")
         print(f"  黄金区 = [{p.golden_zone_lo:.3f}, {p.golden_zone_hi:.3f}]")
@@ -1515,25 +986,8 @@ def run_optimize_report_cli(mode: str = "accumulation") -> None:
         print(f"  形态乘子 = {p.pattern_mult}")
         print(f"  类型乘子 = {p.type_mult}")
         print(f"  验证胜率 = {p.val_win_rate:.1%}  验证平均收益 = {p.val_mean_return:+.2%}")
-        return
 
     from scanner.optimize.ml_filter import load_latest_model
-
-    cfg_path = "config.yaml"
-    optimized = None
-    try:
-        with open(cfg_path) as f:
-            raw = yaml.safe_load(f) or {}
-        optimized = raw.get("optimized")
-    except Exception as e:
-        print(f"[report] 读取 {cfg_path} 失败: {e}")
-
-    print("\n[report] ===== 优化参数 =====")
-    if optimized:
-        for k, v in optimized.items():
-            print(f"  {k}: {v}")
-    else:
-        print("  尚未运行过 --optimize，config.yaml 中没有 optimized 段。")
 
     print("\n[report] ===== ML 模型状态 =====")
     model_info = load_latest_model()
@@ -1544,120 +998,6 @@ def run_optimize_report_cli(mode: str = "accumulation") -> None:
         print(f"  样本数:     {model_info.sample_count}")
         print(f"  验证准确率: {model_info.validation_accuracy:.4f}")
         print(f"  特征数量:   {len(model_info.feature_names)}")
-
-
-def run_sentiment_scan(sentiment_config: dict, symbols_override: list[str] | None = None) -> None:
-    """采集舆情数据并生成情绪信号。"""
-    if not sentiment_config.get("enabled"):
-        print("[sentiment] 舆情功能未启用（sentiment.enabled=false）")
-        return
-
-    from sentiment.sources.news import CryptoPanicSource, RSSSource
-    from sentiment.sources.feargreed import FearGreedSource
-    from sentiment.sources.onchain import EtherscanSource
-    from sentiment.analyzer import analyze_text, analyze_onchain
-    from sentiment.store import save_items, save_signal
-    from sentiment.aggregator import aggregate
-
-    items = []
-
-    # 恐惧贪婪指数（免费，无需 key）
-    try:
-        fg_src = FearGreedSource()
-        fg_items = fg_src.fetch()
-        items.extend(fg_items)
-        print(f"[sentiment] 恐惧贪婪指数 获取 {len(fg_items)} 条")
-    except Exception as e:
-        print(f"[sentiment] 恐惧贪婪指数 获取失败: {e}")
-
-    # RSS（免费，无需 key）
-    try:
-        rss_src = RSSSource()
-        rss_items = rss_src.fetch(symbols=symbols_override)
-        items.extend(rss_items)
-        print(f"[sentiment] RSS 获取 {len(rss_items)} 条")
-    except Exception as e:
-        print(f"[sentiment] RSS 获取失败: {e}")
-
-    # Etherscan 链上（需要免费 key）
-    onchain_cfg = sentiment_config.get("onchain", {})
-    etherscan_key = os.environ.get(onchain_cfg.get("etherscan_api_key_env", "ETHERSCAN_API_KEY"), "")
-    if etherscan_key:
-        try:
-            eth_src = EtherscanSource(
-                api_key=etherscan_key,
-                min_value_usd=onchain_cfg.get("min_transfer_usd", 1_000_000),
-            )
-            eth_items = eth_src.fetch()
-            items.extend(eth_items)
-            print(f"[sentiment] Etherscan 获取 {len(eth_items)} 条")
-        except Exception as e:
-            print(f"[sentiment] Etherscan 获取失败: {e}")
-
-    # CryptoPanic（可选，需付费 key）
-    news_cfg = sentiment_config.get("news", {})
-    api_key_env = news_cfg.get("cryptopanic_api_key_env", "CRYPTOPANIC_API_KEY")
-    api_key = os.environ.get(api_key_env, "")
-    if api_key:
-        try:
-            src = CryptoPanicSource(api_key=api_key)
-            fetched = src.fetch(symbols=symbols_override)
-            items.extend(fetched)
-            print(f"[sentiment] CryptoPanic 获取 {len(fetched)} 条")
-        except Exception as e:
-            print(f"[sentiment] CryptoPanic 获取失败: {e}")
-
-    if not items:
-        print("[sentiment] 无可用舆情数据")
-        return
-
-    # 分析原始文本 items（无 score 的需 analyze_text）
-    analyzed = []
-    for item in items:
-        if item.score == 0.0:
-            score = analyze_text(item.raw_text)
-            analyzed.append(replace(item, score=score))
-        else:
-            analyzed.append(item)
-
-    # 保存 items
-    save_items(analyzed)
-    print(f"[sentiment] 已保存 {len(analyzed)} 条舆情数据")
-
-    # 聚合信号
-    weights = sentiment_config.get("weights", {"twitter": 0.3, "telegram": 0.2, "news": 0.3, "onchain": 0.2})
-    signals = aggregate(analyzed, weights)
-    for sig in signals:
-        save_signal(sig)
-
-    # 输出汇总
-    table_data = [[s.symbol, f"{s.score:.3f}", s.direction, f"{s.confidence:.2f}"] for s in signals]
-    headers = ["Symbol", "Score", "Direction", "Confidence"]
-    print(f"\n[sentiment] 生成 {len(signals)} 个情绪信号:\n")
-    print(tabulate(table_data, headers=headers, tablefmt="simple"))
-
-
-def run_sentiment_status() -> None:
-    """查看最新情绪信号状态。"""
-    from sentiment.store import query_latest_signal
-
-    symbols = ["BTC/USDT", "ETH/USDT", "SOL/USDT", ""]
-    table_data = []
-    for sym in symbols:
-        sig = query_latest_signal(sym)
-        if sig:
-            table_data.append([
-                sig.symbol or "(global)",
-                f"{sig.score:.3f}",
-                sig.direction,
-                f"{sig.confidence:.2f}",
-            ])
-        else:
-            table_data.append([sym or "(global)", "-", "-", "-"])
-
-    headers = ["Symbol", "Score", "Direction", "Confidence"]
-    print("\n[sentiment] 最新情绪信号:\n")
-    print(tabulate(table_data, headers=headers, tablefmt="simple"))
 
 
 def run_portfolio_status(portfolio_config: dict) -> None:
@@ -1699,7 +1039,7 @@ def run_portfolio_rebalance(portfolio_config: dict) -> None:
     # 按模式分组计算日收益
     returns_by_mode: dict[str, list[float]] = {}
     for t in trades:
-        mode = t.get("mode", "accumulation") or "accumulation"
+        mode = t.get("mode", "fib") or "fib"
         ret = t.get("return_pct", 0.0) or 0.0
         returns_by_mode.setdefault(mode, []).append(ret)
 
@@ -1742,7 +1082,7 @@ def run_portfolio_report(portfolio_config: dict) -> None:
 
     returns_by_mode: dict[str, list[float]] = {}
     for t in trades:
-        mode = t.get("mode", "accumulation") or "accumulation"
+        mode = t.get("mode", "fib") or "fib"
         ret = t.get("return_pct", 0.0) or 0.0
         returns_by_mode.setdefault(mode, []).append(ret)
 
@@ -1784,14 +1124,12 @@ def _build_legacy_argv(args: argparse.Namespace) -> list[str]:
     if args.history:
         return argv + ["history", args.history]
     if args.backtest:
-        bt_mode = args.mode or "accumulation"
+        bt_mode = args.mode or "fib"
         cmd = argv + ["backtest", "--mode", bt_mode, "--days", str(args.days)]
         if args.symbols:
             cmd += ["--symbols"] + args.symbols
         if args.verify_signal:
             cmd.append("--verify-signal")
-        if args.sensitivity:
-            cmd.append("--sensitivity")
         return cmd
 
     # scan mode (default)
@@ -1804,68 +1142,6 @@ def _build_legacy_argv(args: argparse.Namespace) -> list[str]:
     if args.no_confirm:
         cmd.append("--no-confirm")
     return cmd
-
-
-def run_order_cli(
-    symbol: str, side: str, entry: float, stop_loss: float, take_profit: float,
-    margin: float, leverage: int, trading_config, skip_confirm: bool = False,
-) -> None:
-    """手动限价下单：校验 → 预览 → 确认 → 下单。代理已在 load_config 注入。"""
-    from scanner.kline import get_authed_usdm, _usdm
-    from scanner.trader.manual import (
-        ManualOrderRequest, validate, compute_amount, build_signal, format_preview,
-    )
-    from scanner.trader.sizing import get_max_leverage
-    from scanner.trader.executor import execute_trade
-
-    if "/" not in symbol:
-        symbol = f"{symbol.upper()}/USDT"
-
-    req = ManualOrderRequest(
-        symbol=symbol, side=side, entry=entry, stop_loss=stop_loss,
-        take_profit=take_profit, margin_usdt=margin, leverage=leverage,
-    )
-
-    api_key = trading_config.get_api_key()
-    api_secret = trading_config.get_api_secret()
-    if not api_key or not api_secret:
-        print("[交易] API Key 未配置，请设置 BINANCE_API_KEY 和 BINANCE_API_SECRET")
-        return
-
-    proxy = ""
-    if _usdm and hasattr(_usdm, "httpsProxy"):
-        proxy = _usdm.httpsProxy or ""
-    exchange = get_authed_usdm(api_key, api_secret, proxy)
-
-    try:
-        exchange_max = get_max_leverage(exchange, symbol)
-        balance_info = exchange.fetch_balance()
-        available = float(balance_info.get("free", {}).get("USDT", 0))
-    except Exception as e:
-        print(f"[交易] 查询交易所失败: {e}")
-        return
-
-    errs = validate(req, trading_config.max_leverage, exchange_max, available)
-    if errs:
-        print("[下单被拒]")
-        for e in errs:
-            print(f"  - {e}")
-        return
-
-    amount = compute_amount(margin, leverage, entry)
-    amount = float(exchange.amount_to_precision(symbol, amount))
-
-    print(format_preview(req, amount))
-
-    if not skip_confirm:
-        ans = input("确认下单? 输入 yes: ").strip()
-        if ans != "yes":
-            print("已取消。")
-            return
-
-    ok = execute_trade(exchange, build_signal(req), amount, leverage,
-                       is_short=(side == "short"))
-    print("✅ 下单成功" if ok else "❌ 下单失败（详见日志）")
 
 
 def run_levels_cli(symbol: str) -> None:
@@ -1931,7 +1207,7 @@ def main():
     import sys
 
     # 检测是否使用了新子命令格式
-    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "sentiment", "portfolio", "digest", "positioning", "levels", "order", "onchain-signal"}
+    known_subcommands = {"scan", "backtest", "track", "history", "serve", "stats", "optimize", "retrain", "portfolio", "digest", "positioning", "levels", "onchain-signal"}
     if len(sys.argv) > 1 and sys.argv[1] in known_subcommands:
         from cli import main as cli_main
         cli_main(sys.argv[1:])
@@ -1940,8 +1216,8 @@ def main():
     # 兼容旧 flag 格式 — 解析后转换为新子命令
     parser = argparse.ArgumentParser(description="币种形态筛选器（旧命令格式，建议使用子命令：coin scan / coin backtest / ...）")
     # default=None: 让 _build_legacy_argv 区分"用户未传 --mode"与"显式传了"。
-    # scan 路径默认补 divergence,backtest 路径默认补 accumulation,保持各自旧行为。
-    parser.add_argument("--mode", choices=["accumulation", "divergence", "fib"], default=None)
+    # scan 路径默认补 divergence,backtest 路径默认补 fib。
+    parser.add_argument("--mode", choices=["divergence", "fib", "rebound"], default=None)
     parser.add_argument("--top", type=int)
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--symbols", nargs="+")
@@ -1949,7 +1225,6 @@ def main():
     parser.add_argument("--history", type=str)
     parser.add_argument("--backtest", action="store_true")
     parser.add_argument("--verify-signal", action="store_true")
-    parser.add_argument("--sensitivity", action="store_true")
     parser.add_argument("--days", type=int, default=180)
     parser.add_argument("--no-confirm", action="store_true")
     parser.add_argument("--serve", action="store_true")

@@ -17,10 +17,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 .venv/bin/python main.py optimize report            # view optimized params
 .venv/bin/python main.py retrain                    # retrain ML model
 
-# Sentiment (舆情分析)
-.venv/bin/python main.py sentiment scan             # 手动采集舆情
-.venv/bin/python main.py sentiment status            # 查看情绪指标
-
 # Portfolio (组合管理)
 .venv/bin/python main.py portfolio status            # 查看策略权重
 .venv/bin/python main.py portfolio rebalance         # 手动再平衡
@@ -29,11 +25,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Legacy flag style still works (with deprecation notice):
 .venv/bin/python main.py --mode divergence          # → scan --mode divergence
 .venv/bin/python main.py --backtest --days 180      # → backtest --days 180
-
-# API server (FastAPI + React SPA)
-.venv/bin/python -m api                            # http://127.0.0.1:8000  (API_HOST / API_PORT)
-cd web && npm run dev                              # frontend dev server (Vite, port 5173, proxies /api to 8000)
-# OpenAPI docs: http://127.0.0.1:8000/docs
 
 # Test
 .venv/bin/pytest tests/ -v                         # all tests
@@ -66,21 +57,7 @@ config.yaml → load_config()
 - `scorer.py` — Accumulation scoring: volume (0.3) + drop tempering (0.25) + R² (0.25) + smoothness (0.2).
 - `signal.py` — `SignalConfig` + `TradeSignal` dataclasses. Generates entry/SL/TP from score-filtered matches. Bearish signals reverse SL/TP.
 - `backtest.py` — Sliding window historical detection with 3/7/14/30d return stats. Deduplicates within window_max_days.
-- `tracker.py` — SQLite (`scanner.db`): `scans` + `scan_results` tables; `query_scan_results()` for paginated history UI.
-- `api/` — FastAPI app with scanner/sentiment/portfolio JSON endpoints and React SPA serving (`python -m api`).
-- `coingecko.py` — Market cap pagination with rate limit handling.
-- `new_coin.py` — Recent listings discovery via binary search for first candle date.
-- `listing_intel.py` — L2 enrichment: Binance CMS announcements, DexScreener chain pools, rule-based DD scoring.
-
-**sentiment/ module responsibilities:**
-- `models.py` — `SentimentItem`, `SentimentSignal` frozen dataclasses.
-- `store.py` — SQLite persistence for sentiment items and signals.
-- `sources/twitter.py` — Twitter/X scraping via snscrape.
-- `sources/telegram.py` — Telegram channel monitoring via Telethon.
-- `sources/news.py` — CryptoPanic API + RSS aggregation.
-- `sources/onchain.py` — Etherscan whale transfer tracking.
-- `analyzer.py` — VADER + crypto lexicon + onchain rule engine.
-- `aggregator.py` — Multi-source fusion → `SentimentSignal`; `compute_boost()` for score adjustment.
+- `tracker.py` — SQLite (`scanner.db`): `scans` + `scan_results` tables; `query_scan_results()` for paginated history.
 
 **portfolio/ module responsibilities:**
 - `models.py` — `StrategyResult` (frozen), `PortfolioState` (mutable) dataclasses.
@@ -90,7 +67,7 @@ config.yaml → load_config()
 - `rebalancer.py` — Drift detection + adjustment calculation.
 - `tracker.py` — QuantStats performance reports (HTML).
 
-**main.py** — CLI entry point with argparse subcommands. Execution paths include scanning, backtesting, sentiment analysis, portfolio management, and serve mode.
+**main.py** — CLI entry point with argparse subcommands. Execution paths include scanning, backtesting, portfolio management, and serve mode.
 
 ## Key Conventions
 
@@ -101,7 +78,6 @@ config.yaml → load_config()
 - Tests use `_make_klines()` helper to construct synthetic DataFrames. No external API calls in tests.
 - Config has sensible defaults in code; YAML overrides are optional per-field.
 - Results output to `results/` directory as timestamped JSON + TXT pairs.
-- Sentiment boost (±20% max) adjusts scanner scores when sentiment module is enabled. Falls back to boost=0 if unavailable.
 - Portfolio weights are optimized via CVaR and persisted in SQLite. Three-layer risk control halts trading on excessive drawdown.
 
 ## Language

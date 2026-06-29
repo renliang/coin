@@ -27,70 +27,6 @@ def _make_klines(prices: list[float], volumes: list[float]) -> pd.DataFrame:
     })
 
 
-def test_run_backtest_detects_pattern():
-    """构造一段明确的底部蓄力形态 + 后续上涨，验证能检测到并计算收益。"""
-    n_pattern = 14
-    n_future = 30
-    pattern_prices = [100 - i * 0.7 for i in range(n_pattern)]
-    pattern_volumes = [1000] * 7 + [300] * 7
-    future_prices = [pattern_prices[-1] + i * 0.33 for i in range(1, n_future + 1)]
-    future_volumes = [500] * n_future
-
-    prices = pattern_prices + future_prices
-    volumes = pattern_volumes + future_volumes
-    df = _make_klines(prices, volumes)
-
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits = run_backtest({"TEST/USDT": df}, config)
-
-    assert len(hits) >= 1
-    hit = hits[0]
-    assert isinstance(hit, BacktestHit)
-    assert hit.symbol == "TEST/USDT"
-    assert hit.score > 0
-    assert hit.returns["3d"] is not None
-    assert hit.returns["3d"] > 0
-
-
-def test_run_backtest_dedup_adjacent_hits():
-    """连续命中的形态只保留第一次，间隔不足 window_max_days 的跳过。"""
-    seg1_prices = [100 - i * 0.7 for i in range(14)]
-    seg1_volumes = [1000] * 7 + [300] * 7
-    gap_prices = [seg1_prices[-1]] * 5
-    gap_volumes = [300] * 5
-    seg2_start = gap_prices[-1]
-    seg2_prices = [seg2_start - i * 0.7 for i in range(14)]
-    seg2_volumes = [1000] * 7 + [300] * 7
-    future_prices = [seg2_prices[-1] + i * 0.5 for i in range(1, 31)]
-    future_volumes = [500] * 30
-
-    prices = seg1_prices + gap_prices + seg2_prices + future_prices
-    volumes = seg1_volumes + gap_volumes + seg2_volumes + future_volumes
-    df = _make_klines(prices, volumes)
-
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits = run_backtest({"TEST/USDT": df}, config)
-
-    for i in range(1, len(hits)):
-        date_a = pd.Timestamp(hits[i - 1].detect_date)
-        date_b = pd.Timestamp(hits[i].detect_date)
-        assert (date_b - date_a).days >= 14
-
-
 def test_compute_stats_overall():
     """验证整体统计计算。"""
     hits = [
@@ -204,63 +140,8 @@ def test_compute_signal_verification_splits():
     assert "后半段" in txt
 
 
-def test_backtest_returns_none_for_insufficient_future_data():
-    """数据不足时，远期收益应为None。"""
-    pattern_prices = [100 - i * 0.7 for i in range(14)]
-    pattern_volumes = [1000] * 7 + [300] * 7
-    future_prices = [pattern_prices[-1] + i * 0.5 for i in range(1, 6)]
-    future_volumes = [500] * 5
-
-    prices = pattern_prices + future_prices
-    volumes = pattern_volumes + future_volumes
-    df = _make_klines(prices, volumes)
-
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits = run_backtest({"TEST/USDT": df}, config)
-
-    assert len(hits) >= 1
-    hit = hits[0]
-    assert hit.returns["3d"] is not None
-    assert hit.returns["14d"] is None
-    assert hit.returns["30d"] is None
-
-
-def test_run_backtest_confirmation_adjusts_score():
-    """开启确认层后，命中的 score 应为 float。"""
-    n_pattern = 14
-    n_future = 30
-    pattern_prices = [100 - i * 0.7 for i in range(n_pattern)]
-    pattern_volumes = [1000] * 7 + [300] * 7
-    future_prices = [pattern_prices[-1] + i * 0.33 for i in range(1, n_future + 1)]
-    future_volumes = [500] * n_future
-
-    prices = pattern_prices + future_prices
-    volumes = pattern_volumes + future_volumes
-    df = _make_klines(prices, volumes)
-
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits_yes = run_backtest({"TEST/USDT": df}, config, confirmation=True)
-    if hits_yes:
-        for h in hits_yes:
-            assert isinstance(h.score, float)
-
-
 def test_run_backtest_unknown_mode_raises():
-    """未知 mode 必须抛错,避免静默回退到 accumulation 掩盖问题。"""
+    """未知 mode 必须抛错,避免静默回退掩盖问题。"""
     with pytest.raises(ValueError):
         run_backtest({}, {}, mode="not_a_mode")
 
@@ -302,48 +183,3 @@ def test_build_btc_bullish_map_insufficient_data():
     out = _build_btc_bullish_map({"BTC/USDT": btc_df}, ema_period=50)
     assert out == {}
 
-
-def test_run_backtest_default_mode_is_accumulation():
-    """不传 mode 时,行为与 accumulation 完全一致(向后兼容)。"""
-    pattern_prices = [100 - i * 0.7 for i in range(14)]
-    pattern_volumes = [1000] * 7 + [300] * 7
-    future_prices = [pattern_prices[-1] + i * 0.33 for i in range(1, 31)]
-    future_volumes = [500] * 30
-    df = _make_klines(pattern_prices + future_prices, pattern_volumes + future_volumes)
-    config = {
-        "window_min_days": 7, "window_max_days": 14, "volume_ratio": 0.5,
-        "drop_min": 0.05, "drop_max": 0.15, "max_daily_change": 0.05,
-    }
-    hits_default = run_backtest({"TEST/USDT": df}, config)
-    hits_explicit = run_backtest({"TEST/USDT": df}, config, mode="accumulation")
-    assert len(hits_default) == len(hits_explicit)
-    for a, b in zip(hits_default, hits_explicit):
-        assert a.symbol == b.symbol
-        assert a.detect_date == b.detect_date
-        assert a.score == b.score
-
-
-def test_run_backtest_with_confirmation():
-    """开启确认层后，命中数应 <= 无确认层的命中数。"""
-    n_pattern = 14
-    n_future = 30
-    pattern_prices = [100 - i * 0.7 for i in range(n_pattern)]
-    pattern_volumes = [1000] * 7 + [300] * 7
-    future_prices = [pattern_prices[-1] + i * 0.33 for i in range(1, n_future + 1)]
-    future_volumes = [500] * n_future
-
-    prices = pattern_prices + future_prices
-    volumes = pattern_volumes + future_volumes
-    df = _make_klines(prices, volumes)
-
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits_no_confirm = run_backtest({"TEST/USDT": df}, config, confirmation=False)
-    hits_with_confirm = run_backtest({"TEST/USDT": df}, config, confirmation=True)
-    assert len(hits_with_confirm) <= len(hits_no_confirm)

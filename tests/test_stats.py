@@ -52,14 +52,14 @@ def test_compute_stats_by_mode():
     trades = [
         {"pnl_pct": 0.08, "pnl": 80.0, "mode": "divergence"},
         {"pnl_pct": -0.03, "pnl": -30.0, "mode": "divergence"},
-        {"pnl_pct": 0.05, "pnl": 50.0, "mode": "accumulation"},
+        {"pnl_pct": 0.05, "pnl": 50.0, "mode": "fib"},
     ]
     by_mode = compute_stats_by_mode(trades)
     assert "divergence" in by_mode
-    assert "accumulation" in by_mode
+    assert "fib" in by_mode
     assert by_mode["divergence"]["total"] == 2
-    assert by_mode["accumulation"]["total"] == 1
-    assert by_mode["accumulation"]["win_rate"] == 1.0
+    assert by_mode["fib"]["total"] == 1
+    assert by_mode["fib"]["win_rate"] == 1.0
 
 
 def test_compute_stats_by_score_tier():

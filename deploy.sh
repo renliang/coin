@@ -73,26 +73,18 @@ docker compose up -d
 
 # ── Step 6: 健康检查 ──
 log "等待服务启动..."
-for i in $(seq 1 30); do
-    if curl -sf http://localhost:8000/api/config >/dev/null 2>&1; then
-        log "服务已启动 ✓"
-        break
-    fi
-    if [ "$i" -eq 30 ]; then
-        err "服务启动超时，查看日志: docker compose logs"
-    fi
-    sleep 1
-done
+sleep 5
+if [ "$(docker compose ps -q worker | xargs -r docker inspect -f '{{.State.Running}}' 2>/dev/null)" = "true" ]; then
+    log "调度器已启动 ✓"
+else
+    err "服务启动失败，查看日志: docker compose logs"
+fi
 
 # ── Step 7: 验证 ──
 echo ""
 log "═══════════════════════════════════════"
-log "  Coin Quant 部署成功！"
+log "  Coin Quant 部署成功！（调度器常驻模式）"
 log "═══════════════════════════════════════"
-echo ""
-echo "  API:      http://$(hostname -I | awk '{print $1}'):8000"
-echo "  Web UI:   http://$(hostname -I | awk '{print $1}'):8000/app/"
-echo "  API Docs: http://$(hostname -I | awk '{print $1}'):8000/docs"
 echo ""
 echo "  常用命令:"
 echo "    docker compose logs -f          # 查看日志"

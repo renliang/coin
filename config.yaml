@@ -37,67 +37,26 @@ fib:
     volume: 0.25
     structure: 0.15
 
-listing_intel:
-  dexscreener_delay: 0.35
-  enabled: true
-  l2a_binance_announcements: true
-  l2a_catalog_id: 48
-  l2a_max_pages: 2
-  l2a_page_size: 50
-  l2b_dexscreener: true
-  l2c_dd_score: true
-  manual_overlay_csv: null
-  request_delay: 0.35
-  trust_tier_high_min: 75
-  trust_tier_mid_min: 55
-new_coin:
-  coingecko_page_delay: 8
-  enrich_avg_volume_7d: true
-  enrich_market_cap: true
-  exclude_leverage_tokens: true
-  exclude_stable_bases: true
-  max_listing_days: 30
-  max_market_cap_usd: 0
-  min_avg_volume_7d: 0
-  min_quote_volume_24h: 500000
-  request_delay: 0.08
-  sort_by: listing_age_asc
-  top_n: 50
-optimized:
-  drop_max: 0.1472
-  drop_min: 0.0238
-  max_daily_change: 0.0412
-  min_score: 0.6127
-  objective_value: 0.0133
-  validation_mean_return: 0.0423
-  validation_win_rate: 0.5714
-  w_drop: 0.0814
-  w_slow: 0.2411
-  w_trend: 0.2311
-  w_volume: 0.4463
 proxy:
   https: "http://127.0.0.1:7897"
-scanner:
-  # accumulation 蓄力模式配置
-  # BTC 大盘过滤 (2026-05-11 校准 365d 数据):
-  #   accumulation 是顺势形态, 牛市 3d 胜率 +8.4%, 中位 +3.99% (n=27)。
-  #   btc_filter_min_score=0.65 即对所有命中信号都启用过滤 (甜区也受益)。
-  drop_max: 0.15
-  drop_min: 0.05
-  max_coins: 99999
-  max_daily_change: 0.05
-  max_market_cap: 1000000000
-  max_pages: 100
+rebound:
+  # 4h 序贯筑底反弹（Wyckoff：放量主底 + 缩量 retest + 反转K + 低周期 MSS 确认）
+  climax_lookback: 120
+  retest_window: 12
+  drop_pct: 0.10
+  vol_spike: 2.0
+  dryup_ratio: 0.7
+  spring_pct: 0.03
+  retest_band: 0.25
+  near_low_pct: 0.03
+  confirm_timeframes: ["1h", "30m", "15m"]
+  min_align: 2
+  pivot_left: 5
+  pivot_right: 5
+  sl_atr_mult: 0.3
+  tp_r: 2.0
   min_score: 0.6
-  page_delay: 30
-  skip_market_cap_filter: true
   top_n: 20
-  volume_ratio: 0.5
-  window_max_days: 14
-  window_min_days: 7
-  btc_filter: true
-  btc_ema: 50
-  btc_filter_min_score: 0.65
 schedule:
   monitor_interval: 60
   scan_time: 08:03
@@ -119,55 +78,8 @@ signal:
   trailing_stop: 0.25
   trailing_sl: 0.15
   trailing_max_hold: 30
-trading:
-  api_key_env: BINANCE_API_KEY
-  api_secret_env: BINANCE_API_SECRET
-  enabled: true
-  max_leverage: 20
-  max_positions: 5
-  order_timeout_minutes: 30
-  safety_factor: 1.5
-  # 固定模式策略：每日只下评分最高 1 单、固定 10x、20% 余额做保证金
-  daily_top_n: 1
-  fixed_leverage: 10
-  fixed_position_pct: 0.2
-  score_leverage:
-    0.6: 0.4
-    0.7: 0.6
-    0.8: 0.8
-    0.9: 1.0
-  score_sizing:
-    0.6: 0.02
-    0.7: 0.03
-    0.8: 0.04
-    0.9: 0.05
-
-sentiment:
-  enabled: true
-  weights:
-    feargreed: 0.25
-    news: 0.35
-    onchain: 0.2
-    twitter: 0.1
-    telegram: 0.1
-  boost_range: 0.2
-  vader_threshold: 0.5
-  llm_enabled: false
-  twitter:
-    keywords: ["BTC", "ETH", "SOL"]
-    kol_list: []
-    interval_minutes: 30
-  telegram:
-    channels: []
-    api_id_env: "TELEGRAM_API_ID"
-    api_hash_env: "TELEGRAM_API_HASH"
-  news:
-    cryptopanic_api_key_env: "CRYPTOPANIC_API_KEY"
-    interval_minutes: 15
-  onchain:
-    etherscan_api_key_env: "ETHERSCAN_API_KEY"
-    min_transfer_usd: 1000000
-    interval_minutes: 5
+# 直连币安下单链路已移除：所有模式只产出推荐 + 钉钉推送，不下单。
+# 行情数据走 Binance 公开端点，无需 API Key。
 
 portfolio:
   enabled: false

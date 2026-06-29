@@ -1,10 +1,9 @@
 services:
-  coin:
+  worker:
     build: .
-    container_name: coin-quant
+    container_name: coin-worker
     restart: unless-stopped
-    ports:
-      - "8000:8000"
+    command: python main.py serve
     volumes:
       # 持久化数据库和日志（容器重建不丢数据）
       - ./data:/app/data
@@ -16,27 +15,5 @@ services:
       - .env.prod
     environment:
       - COIN_DB_PATH=/app/data/scanner.db
-      - API_HOST=0.0.0.0
-      - API_PORT=8000
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Shanghai
-
-  worker:
-    build: .
-    container_name: coin-worker
-    restart: unless-stopped
-    command: python main.py serve
-    volumes:
-      - ./data:/app/data
-      - ./logs:/app/logs
-      - ./results:/app/results
-      - ./digests:/app/digests
-      - ./config.yaml:/app/config.yaml:ro
-    env_file:
-      - .env.prod
-    environment:
-      - COIN_DB_PATH=/app/data/scanner.db
-      - PYTHONUNBUFFERED=1
-      - TZ=Asia/Shanghai
-    depends_on:
-      - coin

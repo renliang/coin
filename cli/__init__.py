@@ -15,10 +15,10 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command")
 
     # ── scan ──────────────────────────────────────────────
-    p_scan = sub.add_parser("scan", help="扫描信号（斐波/背离）")
+    p_scan = sub.add_parser("scan", help="扫描信号（斐波/背离/反弹）")
     p_scan.add_argument(
         "--mode", "-m",
-        choices=["accumulation", "divergence", "fib"],
+        choices=["divergence", "fib", "rebound"],
         default="fib",
         help="扫描模式 (默认: fib)",
     )
@@ -30,14 +30,13 @@ def main(argv: list[str] | None = None) -> None:
     p_bt = sub.add_parser("backtest", help="回测验证形态有效性")
     p_bt.add_argument(
         "--mode", "-m",
-        choices=["accumulation", "divergence", "fib"],
+        choices=["divergence", "fib", "rebound"],
         default="fib",
         help="回测模式 (默认: fib)",
     )
     p_bt.add_argument("--days", type=int, default=180, help="历史 K 线天数 (默认 180)")
     p_bt.add_argument("--symbols", nargs="+", help="直接指定交易对")
-    p_bt.add_argument("--verify-signal", action="store_true", help="对比 signal 门槛下收益 (仅 accumulation)")
-    p_bt.add_argument("--sensitivity", action="store_true", help="输出参数敏感性表 (仅 accumulation)")
+    p_bt.add_argument("--verify-signal", action="store_true", help="对比 signal 门槛下收益")
     # divergence 大盘过滤覆盖 (仅 mode=divergence 生效)
     p_bt.add_argument("--btc-filter", dest="btc_filter", action="store_true", default=None,
                       help="[divergence] 强制开启 BTC EMA 过滤 (覆盖 config)")
@@ -71,22 +70,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_opt.add_argument("--days", type=int, default=180, help="回测历史天数")
     p_opt.add_argument("--symbols", nargs="+", help="直接指定交易对")
-    p_opt.add_argument("--mode", default="accumulation",
-                       choices=["accumulation", "fib"], help="优化哪个模式 (默认: accumulation)")
+    p_opt.add_argument("--mode", default="fib",
+                       choices=["fib"], help="优化哪个模式 (仅 fib)")
 
     # ── retrain ───────────────────────────────────────────
     sub.add_parser("retrain", help="收集反馈 + 重训练 ML 模型")
-
-    # ── sentiment ─────────────────────────────────────────
-    p_sent = sub.add_parser("sentiment", help="舆情采集与情绪信号")
-    p_sent.add_argument(
-        "action",
-        nargs="?",
-        default="scan",
-        choices=["scan", "status"],
-        help="scan=采集舆情, status=查看最新信号 (默认: scan)",
-    )
-    p_sent.add_argument("--symbols", nargs="+", help="直接指定交易对")
 
     # ── digest ────────────────────────────────────────────
     p_digest = sub.add_parser("digest", help="生成每日 Markdown 晨报 (BTC regime + Top N 信号)")
@@ -117,17 +105,6 @@ def main(argv: list[str] | None = None) -> None:
     p_lv = sub.add_parser("levels", help="K 线关键点位（支撑/阻力/趋势/波动率）")
     p_lv.add_argument("symbol", help="交易对，如 OPN/USDT 或 OPN")
 
-    # ── order ─────────────────────────────────────────────
-    p_order = sub.add_parser("order", help="手动限价下单（入场/止损/止盈 + 保证金/杠杆）")
-    p_order.add_argument("symbol", help="交易对，如 OPN 或 OPN/USDT")
-    p_order.add_argument("--side", required=True, choices=["long", "short"], help="方向")
-    p_order.add_argument("--entry", required=True, type=float, help="入场价（限价）")
-    p_order.add_argument("--sl", required=True, type=float, dest="sl", help="止损价")
-    p_order.add_argument("--tp", required=True, type=float, dest="tp", help="止盈价")
-    p_order.add_argument("--margin", required=True, type=float, help="保证金 USDT")
-    p_order.add_argument("--lev", required=True, type=int, help="杠杆")
-    p_order.add_argument("--yes", action="store_true", help="跳过 yes 确认")
-
     # ── portfolio ─────────────────────────────────────────
     p_port = sub.add_parser("portfolio", help="组合权重管理")
     p_port.add_argument(
@@ -156,40 +133,36 @@ def main(argv: list[str] | None = None) -> None:
     # ── 延迟导入，只在实际运行时加载 ──
     from main import (
         load_config,
-        run,
         run_divergence,
         run_fib,
+        run_rebound,
         run_backtest_cli,
         run_serve,
         run_stats,
         run_optimize_cli,
         run_retrain_cli,
         run_optimize_report_cli,
-        run_sentiment_scan,
-        run_sentiment_status,
         run_portfolio_status,
         run_portfolio_rebalance,
         run_portfolio_report,
         run_positioning_cli,
         run_levels_cli,
-        run_order_cli,
         show_tracking,
         show_history,
-        execute_trading_pipeline,
     )
 
-    config, signal_config, trading_config, schedule_config, sentiment_config, portfolio_config = load_config(args.config)
+    config, signal_config, trading_config, schedule_config, portfolio_config = load_config(args.config)
 
     if args.command == "scan":
         if args.no_confirm:
             signal_config = replace(signal_config, confirmation=False)
+        # CLI 手动扫描只刷数据，不自动下单。下单由 serve 模式的每日 cron 统一负责。
         if args.mode == "divergence":
-            # CLI 手动扫描只刷数据，不自动下单。下单由 serve 模式的每日 cron 统一负责。
             run_divergence(config, signal_config, top_n=args.top, symbols_override=args.symbols)
-        elif args.mode == "fib":
-            run_fib(config, signal_config, top_n=args.top, symbols_override=args.symbols)
+        elif args.mode == "rebound":
+            run_rebound(config, signal_config, top_n=args.top, symbols_override=args.symbols)
         else:
-            run(config, signal_config, top_n=args.top, symbols_override=args.symbols)
+            run_fib(config, signal_config, top_n=args.top, symbols_override=args.symbols)
 
     elif args.command == "backtest":
         # CLI 显式覆盖 divergence.btc_filter / btc_ema(便于 A/B 对比),仅 divergence 生效。
@@ -208,7 +181,6 @@ def main(argv: list[str] | None = None) -> None:
             mode=args.mode,
             symbols_override=args.symbols,
             verify_signal=args.verify_signal,
-            run_sensitivity=args.sensitivity,
         )
 
     elif args.command == "track":
@@ -219,7 +191,7 @@ def main(argv: list[str] | None = None) -> None:
 
     elif args.command == "serve":
         run_serve(config, signal_config, trading_config, schedule_config,
-                  sentiment_config=sentiment_config, portfolio_config=portfolio_config)
+                  portfolio_config=portfolio_config)
 
     elif args.command == "stats":
         run_stats(json_only=args.json_only)
@@ -234,12 +206,6 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "retrain":
         run_retrain_cli()
 
-    elif args.command == "sentiment":
-        if args.action == "status":
-            run_sentiment_status()
-        else:
-            run_sentiment_scan(sentiment_config, symbols_override=args.symbols)
-
     elif args.command == "digest":
         from cli.digest import run_digest_cli
         run_digest_cli(
@@ -252,12 +218,6 @@ def main(argv: list[str] | None = None) -> None:
 
     elif args.command == "levels":
         run_levels_cli(args.symbol)
-
-    elif args.command == "order":
-        run_order_cli(
-            args.symbol, args.side, args.entry, args.sl, args.tp,
-            args.margin, args.lev, trading_config, skip_confirm=args.yes,
-        )
 
     elif args.command == "portfolio":
         if args.action == "rebalance":

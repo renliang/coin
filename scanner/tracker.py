@@ -29,7 +29,7 @@ def _get_conn() -> sqlite3.Connection:
             volume_ratio REAL NOT NULL,
             window_days INTEGER NOT NULL,
             score REAL NOT NULL,
-            mode TEXT NOT NULL DEFAULT 'accumulation',
+            mode TEXT NOT NULL DEFAULT 'fib',
             FOREIGN KEY (scan_id) REFERENCES scans(id)
         )
     """)
@@ -105,7 +105,7 @@ def _get_conn() -> sqlite3.Connection:
     return conn
 
 
-def save_scan(signals: list, mode: str = "accumulation") -> int:
+def save_scan(signals: list, mode: str = "fib") -> int:
     """保存一次扫描结果（TradeSignal 列表），返回 scan_id。"""
     import json as _json
     conn = _get_conn()

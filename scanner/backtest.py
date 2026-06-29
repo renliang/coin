@@ -5,20 +5,16 @@ import numpy as np
 import pandas as pd
 from tabulate import tabulate
 
-from scanner.confirmation import confirm_signal
-from scanner.detector import detect_pattern
-from scanner.scorer import score_result
 
 
 RETURN_PERIODS = [1, 2, 3, 5, 7, 14, 30]
 
 # 模式标识
-MODE_ACCUMULATION = "accumulation"
 MODE_DIVERGENCE = "divergence"
 MODE_FIB = "fib"
 MODE_REBOUND = "rebound"
 
-VALID_MODES = (MODE_ACCUMULATION, MODE_DIVERGENCE, MODE_FIB, MODE_REBOUND)
+VALID_MODES = (MODE_DIVERGENCE, MODE_FIB, MODE_REBOUND)
 
 
 @dataclass
@@ -32,7 +28,7 @@ class BacktestHit:
     returns: dict[str, float | None] = field(default_factory=dict)
     r_squared: float = 0.0
     max_daily_pct: float = 0.0
-    mode: str = MODE_ACCUMULATION
+    mode: str = MODE_FIB
     extras: dict = field(default_factory=dict)
 
 
@@ -97,91 +93,6 @@ def _sliding_backtest(
                 max_daily_pct=float(extras.pop("max_daily_pct", 0.0)),
                 mode=mode_label,
                 extras=extras,
-            ))
-    return all_hits
-
-
-# ─── 模式 1: accumulation ───────────────────────────────────────────────
-
-def _run_accumulation_backtest(
-    klines: dict[str, pd.DataFrame],
-    config: dict,
-    confirmation: bool = False,
-    confirmation_min_pass: int = 3,
-) -> list[BacktestHit]:
-    """底部蓄力形态回测。
-
-    可选 BTC 大盘过滤: 若 config.btc_filter=True, 信号当日要求
-    BTC close > EMA(btc_ema)。仅对 score >= btc_filter_min_score 的高分启用。
-    依据 365d 数据: accumulation 顺势形态, 牛市 3d 胜率 +8.4% / 中位 +3.99%。
-    """
-    window_min = config.get("window_min_days", 7)
-    window_max = config.get("window_max_days", 14)
-    vol_ratio = config.get("volume_ratio", 0.5)
-    drop_min = config.get("drop_min", 0.05)
-    drop_max = config.get("drop_max", 0.15)
-    max_daily = config.get("max_daily_change", 0.05)
-
-    btc_filter = bool(config.get("btc_filter", False))
-    btc_ema_period = int(config.get("btc_ema", 50))
-    btc_filter_min_score = float(config.get("btc_filter_min_score", 0.65))
-    btc_bullish_by_date: dict[str, bool] = {}
-    if btc_filter:
-        btc_bullish_by_date = _build_btc_bullish_map(klines, btc_ema_period)
-        if not btc_bullish_by_date:
-            print(f"[accumulation-bt] btc_filter 开启但无 BTC 数据 (或不足 {btc_ema_period} 天), 退化为不过滤")
-            btc_filter = False
-
-    all_hits: list[BacktestHit] = []
-    for symbol, df in klines.items():
-        closes = df["close"].values.astype(float)
-        dates = df["timestamp"].values
-        n = len(df)
-        last_hit_idx = -window_max
-
-        for i in range(window_max, n + 1):
-            if i - last_hit_idx < window_max:
-                continue
-            slice_df = df.iloc[:i]
-            result = detect_pattern(
-                slice_df,
-                window_min_days=window_min,
-                window_max_days=window_max,
-                volume_ratio=vol_ratio,
-                drop_min=drop_min,
-                drop_max=drop_max,
-                max_daily_change=max_daily,
-            )
-            if not result.matched:
-                continue
-            last_hit_idx = i
-            score = score_result(
-                result, drop_min=drop_min, drop_max=drop_max, max_daily_change=max_daily,
-            )
-            if confirmation:
-                conf = confirm_signal(slice_df, "long", confirmation_min_pass)
-                if not conf.passed:
-                    last_hit_idx = -window_max
-                    continue
-                score = score + conf.bonus
-            detect_date = str(pd.Timestamp(dates[i - 1]).date())
-            # 分级 BTC 过滤: 仅 score >= 阈值的高分要求 BTC 牛市
-            if btc_filter and score >= btc_filter_min_score:
-                if not btc_bullish_by_date.get(detect_date, False):
-                    last_hit_idx = -window_max
-                    continue
-            returns = _compute_returns(closes, i - 1, n)
-            all_hits.append(BacktestHit(
-                symbol=symbol,
-                detect_date=detect_date,
-                window_days=result.window_days,
-                drop_pct=result.drop_pct,
-                volume_ratio=result.volume_ratio,
-                score=score,
-                returns=returns,
-                r_squared=result.r_squared,
-                max_daily_pct=result.max_daily_pct,
-                mode=MODE_ACCUMULATION,
             ))
     return all_hits
 
@@ -325,15 +236,13 @@ def run_backtest(
     config: dict,
     confirmation: bool = False,
     confirmation_min_pass: int = 3,
-    mode: str = MODE_ACCUMULATION,
+    mode: str = MODE_FIB,
 ) -> list[BacktestHit]:
     """对所有币种做滑动窗口回扫,返回命中列表。
 
     Args:
-        mode: 检测模式,见 VALID_MODES。默认 accumulation 以保持向后兼容。
+        mode: 检测模式,见 VALID_MODES。
     """
-    if mode == MODE_ACCUMULATION:
-        return _run_accumulation_backtest(klines, config, confirmation, confirmation_min_pass)
     if mode == MODE_DIVERGENCE:
         return _run_divergence_backtest(klines, config)
     if mode == MODE_FIB:

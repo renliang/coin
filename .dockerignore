@@ -9,8 +9,6 @@ __pycache__
 logs/
 results/
 data/
-web/node_modules/
-web/dist/
 tests/
 docs/
 .pytest_cache/

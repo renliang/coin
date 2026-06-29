@@ -27,15 +27,16 @@ def test_backtest_cli_fib_fetches_4h(monkeypatch):
     assert "days" not in captured
 
 
-def test_backtest_cli_accumulation_fetches_daily(monkeypatch):
+def test_backtest_cli_rebound_fetches_4h(monkeypatch):
     captured = {}
     monkeypatch.setattr(m, "fetch_futures_symbols", lambda *a, **k: ["AAA/USDT"])
     monkeypatch.setattr(m, "fetch_klines_batch", _fake_batch_factory(captured))
 
-    m.run_backtest_cli({}, SignalConfig(), days=180, mode="accumulation")
+    m.run_backtest_cli({}, SignalConfig(), days=180, mode="rebound")
 
-    assert captured.get("timeframe") is None  # 日线路径不传 timeframe
-    assert captured.get("days") == 180
+    assert captured.get("timeframe") == "4h"
+    assert captured.get("limit") == min(180 * 6, 1500)
+    assert "days" not in captured
 
 
 def test_optimize_cli_fib_fetches_4h(monkeypatch):
@@ -50,12 +51,12 @@ def test_optimize_cli_fib_fetches_4h(monkeypatch):
     assert "days" not in captured
 
 
-def test_optimize_cli_accumulation_fetches_daily(monkeypatch):
+def test_optimize_cli_rejects_non_fib(monkeypatch):
+    """optimize 仅支持 fib：非 fib 模式直接返回，不拉取任何 K 线。"""
     captured = {}
     monkeypatch.setattr(m, "fetch_futures_symbols", lambda *a, **k: ["AAA/USDT"])
     monkeypatch.setattr(m, "fetch_klines_batch", _fake_batch_factory(captured))
 
-    m.run_optimize_cli({}, SignalConfig(), days=180, mode="accumulation")
+    m.run_optimize_cli({}, SignalConfig(), days=180, mode="rebound")
 
-    assert captured.get("timeframe") is None
-    assert captured.get("days") == 180
+    assert captured == {}  # 未触发取数
