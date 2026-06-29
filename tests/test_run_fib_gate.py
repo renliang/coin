@@ -5,7 +5,7 @@ import main as m
 from scanner.signal import SignalConfig
 
 
-def _uptrend_4h(n=700) -> pd.DataFrame:  # ≥600 根 4h，使日线重采样后 ≥100 根（默认 EMA100）
+def _uptrend_4h(n=400) -> pd.DataFrame:
     ts = pd.date_range("2025-01-01", periods=n, freq="4h")
     c = np.array([100 + i for i in range(n)], dtype=float)
     return pd.DataFrame({"timestamp": ts, "open": c, "high": c + 1,
