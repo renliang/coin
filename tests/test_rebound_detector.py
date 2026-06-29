@@ -1,6 +1,7 @@
+import numpy as np
 import pandas as pd
 
-from scanner.rebound_detector import _detect_wyckoff_base
+from scanner.rebound_detector import _detect_wyckoff_base, _rebound_confirm
 
 _CFG = {"climax_lookback": 20, "retest_window": 4, "drop_pct": 0.10,
         "vol_spike": 2.0, "dryup_ratio": 0.7, "spring_pct": 0.03,
@@ -69,3 +70,42 @@ def test_wyckoff_rejected_without_reversal_candle():
     bars = _wyckoff_bars()
     bars[19] = (86, 87, 85, 85.5, 40)   # 末根非看涨反转 K
     assert _detect_wyckoff_base(_df(bars), _CFG) is None
+
+
+def _make_15m_breakout(n: int = 80) -> pd.DataFrame:
+    """15m 数据：低 pivot @ bar 40, 之后上涨破结构（for pivot_left=2, pivot_right=2）。"""
+    ts = pd.date_range("2025-01-01", periods=n, freq="15min")
+    c = np.full(n, 100.0, dtype=float)
+    # 前 36 根在 100-105
+    for i in range(36):
+        c[i] = 100.0 + (i % 6) * 0.8
+    # bar 36-39: 下跌到 90（形成 pivot_left 边界）
+    for i in range(36, 40):
+        c[i] = 105.0 - (i - 36 + 1) * 4.0
+    # bar 40: 最低点 85（pivot 中心）
+    c[40] = 85.0
+    # bar 41-44: 回升到 95（形成 pivot_right 边界）
+    for i in range(41, 45):
+        c[i] = 85.0 + (i - 40) * 2.5
+    # bar 45+: 持续上涨破结构（close 需 > 105）
+    for i in range(45, n):
+        c[i] = 95.0 + (i - 45 + 1) * 0.8
+    return pd.DataFrame({"timestamp": ts, "open": c, "high": c + 1, "low": c - 1,
+                         "close": c, "volume": np.full(n, 100.0)})
+
+
+def test_rebound_confirm_counts_bullish_mss():
+    cfg = {"confirm_timeframes": ["1h", "30m", "15m"], "pivot_left": 2, "pivot_right": 2}
+    count, detail = _rebound_confirm(_make_15m_breakout(80), cfg)
+    assert count >= 2
+    assert set(detail.keys()) == {"1h", "30m", "15m"}
+
+
+def test_rebound_confirm_zero_when_downtrend():
+    cfg = {"confirm_timeframes": ["1h", "30m", "15m"], "pivot_left": 2, "pivot_right": 2}
+    ts = pd.date_range("2025-01-01", periods=80, freq="15min")
+    c = np.linspace(140, 90, 80)
+    df = pd.DataFrame({"timestamp": ts, "open": c, "high": c + 1,
+                       "low": c - 1, "close": c, "volume": np.full(80, 100.0)})
+    count, _ = _rebound_confirm(df, cfg)
+    assert count == 0

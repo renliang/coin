@@ -107,3 +107,20 @@ def _detect_wyckoff_base(df_4h: pd.DataFrame, cfg: dict) -> "_Base | None":
         return None
 
     return _Base(climax_low, retest_low, drop, climax_vol_ratio, retest_vol_ratio, pattern, pa)
+
+
+def _rebound_confirm(df_15m: pd.DataFrame, cfg: dict) -> tuple[int, dict]:
+    """对 confirm_timeframes 各跑 MSS，bullish 记一票。返回 (count, detail)。"""
+    tfs = list(_cfg_get(cfg, "confirm_timeframes"))
+    pl = int(_cfg_get(cfg, "pivot_left"))
+    pr = int(_cfg_get(cfg, "pivot_right"))
+    count = 0
+    detail: dict = {}
+    for tf in tfs:
+        frame = _frame(df_15m, tf)
+        mss = detect_structure_break(frame, pl, pr)
+        ok = bool(mss.matched and mss.direction == "bullish")
+        detail[tf] = {"mss": ok}
+        if ok:
+            count += 1
+    return count, detail
