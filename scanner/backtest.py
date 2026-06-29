@@ -400,5 +400,29 @@ def format_stats(stats: dict) -> str:
 
 
 def _run_rebound_backtest(klines: dict, config: dict) -> list:
-    """占位：Task R6 实现完整滑窗逻辑。"""
-    return []
+    """筑底反弹模式滑动窗口回测（只做多；回测路径 df_15m=None 跳过低周期门）。"""
+    from scanner.rebound_detector import detect_rebound_setup
+
+    rb_cfg = config.get("rebound", {}) if isinstance(config.get("rebound"), dict) else {}
+    lookback = int(rb_cfg.get("climax_lookback", 120))
+    dedup = int(rb_cfg.get("retest_window", 12))
+
+    def detect(slice_df: pd.DataFrame):
+        setup = detect_rebound_setup(slice_df, df_15m=None, cfg=rb_cfg)
+        if not setup.matched:
+            return None
+        return True, setup.score, 0, {
+            "signal_type": "long",
+            "pattern": setup.reversal_pattern,
+            "drop_pct": float(setup.drop_pct),
+            "volume_ratio": float(setup.climax_vol_ratio),
+            "retest_vol_ratio": float(setup.retest_vol_ratio),
+        }
+
+    return _sliding_backtest(
+        klines,
+        detect_fn=detect,
+        dedup_gap=dedup,
+        min_history=lookback,
+        mode_label=MODE_REBOUND,
+    )
