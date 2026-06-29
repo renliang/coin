@@ -8,7 +8,6 @@ from tabulate import tabulate
 from scanner.confirmation import confirm_signal
 from scanner.detector import detect_pattern
 from scanner.scorer import score_result
-from scanner.trend_gate import ema_alignment
 
 
 RETURN_PERIODS = [1, 2, 3, 5, 7, 14, 30]
@@ -282,12 +281,18 @@ def _run_fib_backtest(klines: dict[str, pd.DataFrame], config: dict) -> list[Bac
     gate_cfg = fib_cfg.get("trend_gate", {}) if isinstance(fib_cfg.get("trend_gate"), dict) else {}
     gate_enabled = gate_cfg.get("enabled", True)
 
+    # 趋势门：每币只重采样一次，预计算逐 4h 桶放行方向，逐窗 O(1) 读取（等价逐窗门）
+    if gate_enabled:
+        from scanner.trend_gate import precompute_gate_allow
+        klines = {s: df.assign(_gate_allow=precompute_gate_allow(df, gate_cfg))
+                  for s, df in klines.items()}
+
     def detect(slice_df: pd.DataFrame):
         if gate_enabled:
-            gate = ema_alignment(slice_df, gate_cfg)
-            if gate.allow == "none":
+            allow = slice_df["_gate_allow"].iloc[-1]
+            if allow == "none":
                 return None
-            det_dir = "long_only" if gate.allow == "long" else "short_only"
+            det_dir = "long_only" if allow == "long" else "short_only"
         else:
             det_dir = direction
         setup = detect_fib_setup(slice_df, direction=det_dir, cfg=fib_cfg)

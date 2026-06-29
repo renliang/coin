@@ -66,11 +66,10 @@ def test_run_fib_backtest_smoke():
 
 
 def test_fib_backtest_gate_blocks_when_misaligned(monkeypatch):
-    """门返回 none 时该窗口不产出命中。"""
-    import scanner.backtest as bt
-    from scanner.trend_gate import GateResult
-    monkeypatch.setattr(bt, "ema_alignment",
-                        lambda df, cfg: GateResult("none", 0, {}))
+    """门全程返回 none 时不产出任何命中（预计算门路径）。"""
+    import scanner.trend_gate as tg
+    monkeypatch.setattr(tg, "precompute_gate_allow",
+                        lambda df, cfg: ["none"] * len(df))
     hits = run_backtest(
         {"AAA/USDT": _make_fib_klines()},
         config={"fib": {"pivot_left": 3, "pivot_right": 3,
