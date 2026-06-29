@@ -60,8 +60,9 @@ class TradingConfig:
 
 @dataclass
 class ScheduleConfig:
-    scan_time: str = "08:00"
+    scan_time: str = "08:00"          # 仍提供 minute（分钟对齐 4h 收盘后）
     monitor_interval: int = 60
+    scan_cron_hours: str = "0,4,8,12,16,20"  # 每 4h 触发扫描
 
 
 def load_config(
@@ -120,6 +121,7 @@ def load_config(
     schedule_config = ScheduleConfig(
         scan_time=s.get("scan_time", "08:00"),
         monitor_interval=s.get("monitor_interval", 60),
+        scan_cron_hours=s.get("scan_cron_hours", "0,4,8,12,16,20"),
     )
 
     # sentiment config
@@ -1161,8 +1163,11 @@ def run_serve(
     scheduler.add_job(startup_scan, "date",
                       run_date=datetime.now() + timedelta(seconds=10),
                       id="startup_scan")
-    scheduler.add_job(daily_scan, "cron", hour=hour, minute=minute, id="daily_scan")
-    logger.info("定时扫描已注册: 启动后10秒执行一次（仅扫描），之后每天 %s (扫描+下单)", schedule_config.scan_time)
+    scheduler.add_job(daily_scan, "cron",
+                      hour=schedule_config.scan_cron_hours, minute=minute,
+                      id="daily_scan")
+    logger.info("定时扫描已注册: 启动后10秒执行一次（仅扫描），之后每 4h (%s) 第 %d 分扫描+下单",
+                schedule_config.scan_cron_hours, minute)
 
     # 订单监控任务
     if trading_config.enabled:
