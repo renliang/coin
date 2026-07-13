@@ -49,7 +49,9 @@ proxy:
 
 schedule:
   monitor_interval: 60
-  scan_time: 08:03
+  scan_time: 08:03            # 分钟位取 03：对齐整点收盘后再扫
+  e0v1e_cron_hours: "*"       # e0v1e 1h 周期 → 每小时扫，只扫描入库不推送
+  scan_cron_hours: "0,4,8,12,16,20"  # smc(4h) + 晨报 + 钉钉推送时刻
 
 signal:
   atr_period: 14

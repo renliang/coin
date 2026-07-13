@@ -77,6 +77,108 @@ def test_result_prices_are_consistent():
     assert res.signal_type in (SIGNAL_TYPE_LONG, "SMC看空")
 
 
+def _patch_smc_lib(monkeypatch, n, struct_dir, ob_top, ob_bottom, broken_idx, mitigated=0.0):
+    """monkeypatch smc 库输出，精确控制结构与 OB 区，测试点位计算逻辑。
+
+    注意库真实语义：MitigatedIndex=OB 被击穿失效的时刻（bullish: low<Bottom；
+    bearish: high>Top），未击穿时为 0（zeros 初始化，不是 NaN）。
+    """
+    from smartmoneyconcepts import smc
+
+    nan = float("nan")
+    shl = pd.DataFrame({"HighLow": [nan] * n, "Level": [nan] * n})
+    bc = pd.DataFrame({"BOS": [nan] * n, "CHOCH": [nan] * n, "BrokenIndex": [nan] * n})
+    bc.loc[broken_idx - 5, "BOS"] = float(struct_dir)
+    bc.loc[broken_idx - 5, "BrokenIndex"] = float(broken_idx)
+    obs = pd.DataFrame({
+        "OB": [float(struct_dir)],
+        "Top": [ob_top], "Bottom": [ob_bottom],
+        "OBVolume": [1000.0], "MitigatedIndex": [mitigated], "Percentage": [50.0],
+    })
+    fvgs = pd.DataFrame({"FVG": [nan], "Top": [nan], "Bottom": [nan], "MitigatedIndex": [nan]})
+    monkeypatch.setattr(smc, "swing_highs_lows", lambda ohlc, swing_length: shl)
+    monkeypatch.setattr(smc, "bos_choch", lambda ohlc, shl_: bc)
+    monkeypatch.setattr(smc, "ob", lambda ohlc, shl_: obs)
+    monkeypatch.setattr(smc, "fvg", lambda ohlc: fvgs)
+
+
+def test_long_entry_is_signal_bar_close(monkeypatch):
+    """做多：价格已进入 OB 区时，entry 必须是信号 bar 收盘价（边沿价不可执行）。"""
+    n = 100
+    closes = [110.0] * (n - 1) + [97.0]   # 最后一根跌入 OB [95, 98]
+    lows = [109.0] * (n - 1) + [96.5]
+    df = _make_klines(closes, highs=[111.0] * n, lows=lows)
+    _patch_smc_lib(monkeypatch, n, struct_dir=1, ob_top=98.0, ob_bottom=95.0, broken_idx=90)
+
+    res = detect_smc(df)
+    assert res.matched and res.direction == "long"
+    assert res.entry_price == 97.0                      # 收盘价，而非 ob_top=98
+    assert res.stop_loss_price == round(95.0 * 0.995, 8)
+    expected_tp = 97.0 + 2.0 * (97.0 - 95.0 * 0.995)
+    assert abs(res.take_profit_price - expected_tp) < 1e-6
+
+
+def test_short_entry_is_signal_bar_close(monkeypatch):
+    """做空：价格已进入 OB 区时，entry 必须是信号 bar 收盘价（边沿价不可执行）。"""
+    n = 100
+    closes = [90.0] * (n - 1) + [102.5]   # 最后一根涨入 OB [102, 105]
+    highs = [91.0] * (n - 1) + [103.5]
+    df = _make_klines(closes, highs=highs, lows=[89.0] * n)
+    _patch_smc_lib(monkeypatch, n, struct_dir=-1, ob_top=105.0, ob_bottom=102.0, broken_idx=90)
+
+    res = detect_smc(df)
+    assert res.matched and res.direction == "short"
+    assert res.entry_price == 102.5                     # 收盘价，而非 ob_bottom=102
+    assert res.stop_loss_price == round(105.0 * 1.005, 8)
+    expected_tp = 102.5 - 2.0 * (105.0 * 1.005 - 102.5)
+    assert abs(res.take_profit_price - expected_tp) < 1e-6
+
+
+def test_tight_stop_signal_filtered(monkeypatch):
+    """止损距离 < min_sl_dist（默认 2.5%）的信号必须被过滤。
+
+    收盘深入 OB 贴近止损边时止损极薄，容易被噪音扫掉——2026-07-13
+    线上 22 笔止损约半数属此类；回测显示该组平均收益也显著偏低。
+    """
+    n = 100
+    closes = [110.0] * (n - 1) + [95.5]   # 深入 OB [95, 98]，SL=94.525，距离仅 ~1%
+    lows = [109.0] * (n - 1) + [95.2]
+    df = _make_klines(closes, highs=[111.0] * n, lows=lows)
+    _patch_smc_lib(monkeypatch, n, struct_dir=1, ob_top=98.0, ob_bottom=95.0, broken_idx=90)
+    assert detect_smc(df).matched is False
+
+    # 同形态但显式放宽阈值则放行（验证过滤来自 min_sl_dist 而非其他条件）
+    res = detect_smc(df, cfg={"min_sl_dist": 0.005})
+    assert res.matched and res.entry_price == 95.5
+
+
+def test_just_broken_ob_no_signal(monkeypatch):
+    """OB 本根刚被击穿（MitigatedIndex==n-1）不得出信号。
+
+    旧实现把「刚击穿」当「回踩触及」——做空信号恰好出现在价格突破
+    阻力的瞬间（CHR bug 的根因），必须拒绝。
+    """
+    n = 100
+    closes = [90.0] * (n - 1) + [103.0]
+    highs = [91.0] * (n - 1) + [106.0]    # high 已冲破 OB 顶 105 → 击穿
+    df = _make_klines(closes, highs=highs, lows=[89.0] * n)
+    _patch_smc_lib(
+        monkeypatch, n, struct_dir=-1, ob_top=105.0, ob_bottom=102.0,
+        broken_idx=90, mitigated=float(n - 1),
+    )
+    assert detect_smc(df).matched is False
+
+
+def test_lingering_inside_zone_no_repeat_signal(monkeypatch):
+    """价格已在 OB 区内盘整（上一根也在区内）不重复出信号，只认首次回踩进入。"""
+    n = 100
+    closes = [110.0] * (n - 2) + [97.5, 97.0]
+    lows = [109.0] * (n - 2) + [96.8, 96.5]   # 倒数第二根 low 96.8 已进区 [95,98]
+    df = _make_klines(closes, highs=[111.0] * n, lows=lows)
+    _patch_smc_lib(monkeypatch, n, struct_dir=1, ob_top=98.0, ob_bottom=95.0, broken_idx=90)
+    assert detect_smc(df).matched is False
+
+
 def test_smoke_on_real_shape_data():
     """较大随机游走数据上不抛异常且结果结构完整。"""
     rng = np.random.default_rng(42)

@@ -218,15 +218,18 @@ def _run_e0v1e_backtest(
     return hits
 
 
-# ─── smc 回测（单遍向量化：MitigatedIndex 即回踩入场时点） ────────────────
+# ─── smc 回测（单遍：自行检测 OB 首次回踩入场时点） ──────────────────────
 
 def _run_smc_backtest(
     klines: dict[str, pd.DataFrame], config: dict,
 ) -> list[BacktestHit]:
     """SMC 单遍回测。
 
-    smc.ob 的 MitigatedIndex 是价格首次触及 OB 的 bar —— 正是回踩入场
-    时点，直接以它为入场 bar，避免滑窗逐根重算。无前视保障：
+    注意 smc.ob 的 MitigatedIndex 语义是「OB 被击穿失效」的时刻
+    （bullish: low<Bottom；bearish: high>Top；未击穿=0 而非 NaN），
+    不是「首次触及」——不能当入场时点用（旧实现因此在支撑跌破/阻力
+    突破的瞬间反向入场，做多胜率归零）。回踩时点自行检测：
+    价格从区外首次进入 OB 区间、且当根未穿透对侧。无前视保障：
       - 要求 触及bar - OB形成bar ≥ swing_length（swing 需要右侧确认）；
       - 结构确认用 BrokenIndex（价格实际突破时点），且早于触及 bar。
     """
@@ -240,6 +243,7 @@ def _run_smc_backtest(
     lookback = int(s_cfg["structure_lookback"])
     rr = float(s_cfg["rr"])
     sl_buffer = float(s_cfg["sl_buffer"])
+    min_sl_dist = float(s_cfg["min_sl_dist"])
     max_hold = int(s_cfg.get("max_hold_bars", 42))      # 4h×42=7天
     dedup_gap = int(s_cfg.get("dedup_gap", 12))
 
@@ -274,27 +278,37 @@ def _run_smc_backtest(
             continue
         events.sort()
 
-        # 候选入场：每个被触及的 OB，入场 bar = MitigatedIndex
+        # 候选入场：每个 OB「从区外首次回踩进入区间」的 bar（自行检测，
+        # 不用 MitigatedIndex——那是击穿失效时刻）。
         candidates: list[tuple[int, int, float, float, str]] = []
         ob_rows = obs[obs["OB"].notna()]
         for ob_idx in ob_rows.index:
-            mit = ob_rows.at[ob_idx, "MitigatedIndex"]
-            if pd.isna(mit):
-                continue
-            i = int(mit)
-            if i - int(ob_idx) < swing_length or i >= n - 1:
-                continue
             direction = int(ob_rows.at[ob_idx, "OB"])
+            ob_top = float(ob_rows.at[ob_idx, "Top"])
+            ob_bottom = float(ob_rows.at[ob_idx, "Bottom"])
+            if direction == 1:
+                entered = (lows[1:] <= ob_top) & (lows[:-1] > ob_top)
+            else:
+                entered = (highs[1:] >= ob_bottom) & (highs[:-1] < ob_bottom)
+            touch_idxs = np.flatnonzero(entered) + 1
+            # swing 需要右侧 swing_length 根确认，之前 OB 不可见（防前视）
+            touch_idxs = touch_idxs[
+                (touch_idxs >= int(ob_idx) + swing_length) & (touch_idxs < n - 1)
+            ]
+            if touch_idxs.size == 0:
+                continue
+            i = int(touch_idxs[0])
+            # 触及当根即穿透对侧（插针扫穿或收盘破位）→ 回踩失败，丢弃
+            if direction == 1 and (lows[i] < ob_bottom or closes[i] < ob_bottom):
+                continue
+            if direction == -1 and (highs[i] > ob_top or closes[i] > ob_top):
+                continue
             # 同方向结构确认需在触及前 lookback 根内发生
             confirmed = [e for e in events if e[0] <= i and i - e[0] <= lookback and e[1] == direction]
             if not confirmed:
                 continue
             kind = confirmed[-1][2]
-            candidates.append((
-                i, direction,
-                float(ob_rows.at[ob_idx, "Top"]), float(ob_rows.at[ob_idx, "Bottom"]),
-                kind,
-            ))
+            candidates.append((i, direction, ob_top, ob_bottom, kind))
         candidates.sort()
 
         last_hit = -dedup_gap
@@ -309,17 +323,19 @@ def _run_smc_backtest(
                         continue
                     if (direction == 1 and a == "short") or (direction == -1 and a == "long"):
                         continue
+            # 信号在回踩 bar 收盘后才产生，按该 bar 收盘价市价入场（与扫描口径一致）
+            entry = closes[i]
             if direction == 1:
-                entry = ob_top          # 限价单挂 OB 上沿，触及即成交
                 sl = ob_bottom * (1 - sl_buffer)
                 tp = entry + rr * (entry - sl)
                 sig_type, is_short = SIGNAL_TYPE_LONG, False
             else:
-                entry = ob_bottom
                 sl = ob_top * (1 + sl_buffer)
                 tp = entry - rr * (sl - entry)
                 sig_type, is_short = SIGNAL_TYPE_SHORT, True
             if tp <= 0:
+                continue
+            if abs(sl - entry) / entry < min_sl_dist:   # 薄止损信号过滤（与扫描一致）
                 continue
             last_hit = i
             sim = simulate_bracket_exit(

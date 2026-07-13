@@ -3,12 +3,14 @@
 信号逻辑（做多示例，做空对称）：
   1. 最近 structure_lookback 根内出现看多 BOS/CHoCH（结构确认，
      以 BrokenIndex 为确认时点，避免用 swing 点标注造成前视）；
-  2. 存在同方向未失效（MitigatedIndex 为空）的 Order Block，
-     且当前价格回踩进入该 OB 区域（low ≤ OB.Top 且 close ≥ OB.Bottom）；
-  3. 未填补的同向 FVG 与 OB 重叠时加分（confluence）。
+  2. 存在同方向未被击穿的 Order Block（smc.ob 的 MitigatedIndex 语义
+     是「OB 被击穿失效」：bullish low<Bottom / bearish high>Top，
+     未击穿时为 0 而非 NaN），且本根价格从区外首次回踩进入该 OB
+     区域（low ≤ OB.Top 且 close ≥ OB.Bottom，上一根尚在区外）；
+  3. 未回补的同向 FVG 与 OB 重叠时加分（confluence）。
 
-推荐点位：entry=OB 上沿（做多回踩位），SL=OB 下沿外扩 sl_buffer，
-TP=entry + rr × (entry - SL)。
+推荐点位：entry=信号 bar 收盘价（触发时价格已进入 OB 区，边沿价已被
+扫过、不可执行），SL=OB 对侧外扩 sl_buffer，TP=entry ± rr × SL距离。
 """
 
 from dataclasses import dataclass, field
@@ -20,6 +22,10 @@ DEFAULT_CFG = {
     "structure_lookback": 60,   # 结构确认距今不超过 N 根
     "rr": 2.0,                  # 盈亏比
     "sl_buffer": 0.005,         # SL 在 OB 边界外扩 0.5%
+    "min_sl_dist": 0.025,       # 止损距离下限：收盘贴近 OB 止损边的薄止损信号
+                                # 易被噪音扫掉（120d 回测该组平均收益 1.3~2.3%，
+                                # 过滤后单笔平均 5.50%→5.88%）
+
     "min_score": 0.5,
     "choch_score": 0.45,        # CHoCH（趋势反转）强于 BOS（趋势延续）
     "bos_score": 0.35,
@@ -100,33 +106,39 @@ def detect_smc(df: pd.DataFrame, cfg: dict | None = None, direction: str = "both
         return SMCResult()
 
     last = ohlc.iloc[-1]
+    prev = ohlc.iloc[-2]
     close = float(last["close"])
 
-    # 同方向、当前价格正在触及的 OB（取最近形成的）。
-    # 注意 smc.ob 语义：价格一进入 OB 区就立刻标记 MitigatedIndex，
-    # 因此「回踩入场」时点恰好是 MitigatedIndex == 最后一根 bar；
-    # 仅接受未失效（isna）或本根刚触及（== n-1）的 OB，更早失效的丢弃。
+    # 同方向、本根从区外首次回踩进入的 OB（取最近形成的）。
+    # 注意 smc.ob 真实语义：MitigatedIndex 是「OB 被击穿失效」的时刻
+    # （bullish: low<Bottom；bearish: high>Top），未击穿时为 0（库用
+    # zeros 初始化，不是 NaN）——只接受未击穿的 OB；「刚击穿」（==n-1）
+    # 恰是支撑跌破/阻力突破瞬间，绝不能当回踩信号。
     ob_rows = obs[
         (obs["OB"] == struct_dir)
-        & (obs["MitigatedIndex"].isna() | (obs["MitigatedIndex"] == n - 1))
+        & (obs["MitigatedIndex"].fillna(0) == 0)
     ]
     hit_ob = None
     for idx in reversed(ob_rows.index.tolist()):
         top, bottom = float(ob_rows.at[idx, "Top"]), float(ob_rows.at[idx, "Bottom"])
-        if struct_dir == 1 and float(last["low"]) <= top and close >= bottom:
-            hit_ob = (idx, top, bottom)
-            break
-        if struct_dir == -1 and float(last["high"]) >= bottom and close <= top:
+        if struct_dir == 1:
+            entered = float(last["low"]) <= top and close >= bottom
+            fresh = float(prev["low"]) > top          # 上一根尚在区外
+        else:
+            entered = float(last["high"]) >= bottom and close <= top
+            fresh = float(prev["high"]) < bottom
+        if entered and fresh:
             hit_ob = (idx, top, bottom)
             break
     if hit_ob is None:
         return SMCResult()
     ob_idx, ob_top, ob_bottom = hit_ob
 
-    # FVG confluence：未填补（或本根刚触及）的同向 FVG 与 OB 区间重叠
+    # FVG confluence：未回补（==0，触及即回补语义）或本根刚触及（==n-1）
+    # 的同向 FVG 与 OB 区间重叠
     fvg_rows = fvgs[
         (fvgs["FVG"] == struct_dir)
-        & (fvgs["MitigatedIndex"].isna() | (fvgs["MitigatedIndex"] == n - 1))
+        & ((fvgs["MitigatedIndex"].fillna(0) == 0) | (fvgs["MitigatedIndex"] == n - 1))
     ]
     has_fvg = False
     for idx in fvg_rows.index:
@@ -139,17 +151,19 @@ def detect_smc(df: pd.DataFrame, cfg: dict | None = None, direction: str = "both
     freshness = max(0.0, 1.0 - struct_age / max(1, c["structure_lookback"]))
     score = min(1.0, kind_score * (0.5 + 0.5 * freshness) + c["ob_score"] + (c["fvg_bonus"] if has_fvg else 0.0))
 
+    # 触发时价格已在 OB 区内，OB 边沿价已被扫过——入场只能按收盘价（市价）
+    entry = close
     if struct_dir == 1:
-        entry = ob_top
         sl = ob_bottom * (1 - c["sl_buffer"])
         tp = entry + c["rr"] * (entry - sl)
         sig_type, dir_label = SIGNAL_TYPE_LONG, "long"
     else:
-        entry = ob_bottom
         sl = ob_top * (1 + c["sl_buffer"])
         tp = entry - c["rr"] * (sl - entry)
         sig_type, dir_label = SIGNAL_TYPE_SHORT, "short"
     if tp <= 0:
+        return SMCResult()
+    if abs(sl - entry) / entry < c["min_sl_dist"]:
         return SMCResult()
 
     return SMCResult(

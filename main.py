@@ -35,7 +35,8 @@ from scanner.stats import (
 class ScheduleConfig:
     scan_time: str = "08:00"          # 提供 minute（分钟对齐收盘后）
     monitor_interval: int = 60
-    scan_cron_hours: str = "0,4,8,12,16,20"  # 每 4h 触发扫描
+    scan_cron_hours: str = "0,4,8,12,16,20"  # smc(4h) + 晨报触发时刻
+    e0v1e_cron_hours: str = "*"       # e0v1e 跑 1h 周期，需逐小时扫描
 
 
 def load_config(
@@ -69,6 +70,7 @@ def load_config(
         scan_time=s.get("scan_time", "08:00"),
         monitor_interval=s.get("monitor_interval", 60),
         scan_cron_hours=s.get("scan_cron_hours", "0,4,8,12,16,20"),
+        e0v1e_cron_hours=str(s.get("e0v1e_cron_hours", "*")),
     )
 
     portfolio_cfg = dict(raw.get("portfolio", {}))
@@ -504,9 +506,21 @@ def run_serve(
         _generate_digest_safe()
         logger.info("=== 启动扫描结束 ===")
 
-    def daily_scan():
-        logger.info("=== 定时扫描开始（e0v1e + smc + 晨报 + 钉钉）===")
-        _scan_all_modes()
+    def hourly_e0v1e_scan():
+        """e0v1e 跑 1h 周期，入场条件仅在当根 bar 成立——逐小时扫描才不漏窗口。"""
+        logger.info("=== e0v1e 逐小时扫描开始 ===")
+        try:
+            run_e0v1e(config, signal_config)
+        except Exception as e:
+            logger.error("e0v1e 扫描异常: %s", e)
+        logger.info("=== e0v1e 逐小时扫描结束 ===")
+
+    def smc_digest_scan():
+        logger.info("=== 定时扫描开始（smc + 晨报 + 钉钉）===")
+        try:
+            run_smc(config, signal_config)
+        except Exception as e:
+            logger.error("smc 扫描异常: %s", e)
         _generate_digest_safe()
         _push_dingtalk_safe()
         logger.info("=== 定时扫描结束 ===")
@@ -514,10 +528,14 @@ def run_serve(
     scheduler.add_job(startup_scan, "date",
                       run_date=datetime.now() + timedelta(seconds=10),
                       id="startup_scan")
-    scheduler.add_job(daily_scan, "cron",
+    scheduler.add_job(hourly_e0v1e_scan, "cron",
+                      hour=schedule_config.e0v1e_cron_hours, minute=minute,
+                      id="e0v1e_scan")
+    scheduler.add_job(smc_digest_scan, "cron",
                       hour=schedule_config.scan_cron_hours, minute=minute,
-                      id="daily_scan")
-    logger.info("定时扫描已注册: 启动后10秒执行一次，之后每 4h (%s) 第 %d 分扫描+晨报+钉钉",
+                      id="smc_digest_scan")
+    logger.info("定时扫描已注册: 启动后10秒双模式扫一次; e0v1e 每小时(%s)第 %d 分; smc+晨报+钉钉每 4h (%s) 第 %d 分",
+                schedule_config.e0v1e_cron_hours, minute,
                 schedule_config.scan_cron_hours, minute)
 
     def scheduled_lifecycle():

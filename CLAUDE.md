@@ -36,7 +36,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Binance crypto scanner，纯扫描推荐系统（不下单）。2026-07-10 起策略全面切换为开源方案，自研策略（fib/divergence/rebound/accumulation）已删除：
 
 - **e0v1e** — 移植自 [ssssi/freqtrade_strs](https://github.com/ssssi/freqtrade_strs) 的 E0V1E 策略（币安实盘跟单验证）。均值回归做多：`rsi_slow 下降 & rsi_fast<40 & rsi>42 & close<SMA15×0.973 & cti<0.69`。胜率来自出场结构：fastk>84 获利即走 + 跟踪止盈（+3% 启动、回撤 0.2%）+ cci 早停。原版 5m 在当前市场触发率为 0（close<SMA×0.973 与 rsi>42 互斥），默认已换 1h（条件语义不变）。
-- **smc** — 基于 [joshyattridge/smart-money-concepts](https://github.com/joshyattridge/smart-money-concepts) 库（4h）。BOS/CHoCH 结构确认 + Order Block 回踩入场，SL=OB 对侧，TP=RR 2。注意 smc.ob 语义：价格一触及 OB 即标记 MitigatedIndex——"回踩时点"就是 MitigatedIndex==当前 bar。
+- **smc** — 基于 [joshyattridge/smart-money-concepts](https://github.com/joshyattridge/smart-money-concepts) 库（4h）。BOS/CHoCH 结构确认 + Order Block 回踩入场（entry=信号 bar 收盘价；回踩=价格从区外首次进入未击穿的 OB 区间），SL=OB 对侧，TP=RR 2，止损距离 <min_sl_dist(2.5%) 的薄止损信号过滤。⚠️ smc.ob 的 MitigatedIndex 语义是「OB 被击穿失效」（bullish: low<Bottom / bearish: high>Top），未击穿时为 0 而非 NaN——绝不能当"回踩触及"用，回踩时点需自行检测。
 - **btc_gate** — NostalgiaForInfinity 式 BTC 全局保护：BTC(4h)<EMA50 或 48h 急跌 ≥6% → 禁多；EMA 上方急涨 → 禁空。
 
 **Data pipeline (both modes):**
@@ -56,7 +56,7 @@ config.yaml → load_config()
 - `e0v1e_detector.py` — E0V1E 入场检测 + 排序分。`compute_e0v1e_indicators` + `entry_mask` 供扫描与向量化回测共用。
 - `smc_detector.py` — SMC 结构回踩检测（扫描用逐窗版）。
 - `btc_gate.py` — BTC 全局保护门。`precompute_btc_allow` 供回测逐 bar 查询（asof 语义防前视）。
-- `backtest.py` — 按策略真实出场规则逐 bar 模拟（e0v1e: trailing+fastk+cci+硬止损；smc: SL/TP bracket）。统计按 exit_reason 分组，另附固定持有期对照。SMC 回测为单遍向量化（MitigatedIndex 即入场时点）。
+- `backtest.py` — 按策略真实出场规则逐 bar 模拟（e0v1e: trailing+fastk+cci+硬止损；smc: SL/TP bracket）。统计按 exit_reason 分组，另附固定持有期对照。SMC 回测为单遍扫描（自行检测 OB 首次回踩 bar 为入场时点，回踩 bar 收盘价入场）。
 - `signal.py` — `SignalConfig` + `TradeSignal`。检测器 preset_entry/sl/tp 优先，SL 超过 max_stop_loss 时收紧展示。
 - `exit.py` — 通用跟踪止盈模拟纯函数（历史遗留，e0v1e 有专用版本）。
 - `tracker.py` — SQLite (`scanner.db`)；`levels.py`/`positioning.py` — 单币工具命令。
