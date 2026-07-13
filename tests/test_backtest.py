@@ -1,185 +1,238 @@
+import numpy as np
+import pandas as pd
 import pytest
 
-import pandas as pd
-import numpy as np
 from scanner.backtest import (
-    run_backtest,
+    MODE_E0V1E,
+    MODE_SMC,
+    VALID_MODES,
     BacktestHit,
     compute_stats,
     format_stats,
+    run_backtest,
+    simulate_bracket_exit,
+    simulate_e0v1e_exit,
     split_hits_by_median_date,
-    compute_signal_verification_splits,
-    format_signal_verification,
-    VALID_MODES,
 )
+from scanner.e0v1e_detector import DEFAULT_CFG
 
 
-def _make_klines(prices: list[float], volumes: list[float]) -> pd.DataFrame:
-    """构造合成K线DataFrame。"""
-    n = len(prices)
+def _make_klines(closes: list[float], freq: str = "5min") -> pd.DataFrame:
+    n = len(closes)
+    s = pd.Series(closes, dtype=float)
     return pd.DataFrame({
-        "timestamp": pd.date_range("2026-01-01", periods=n, freq="D"),
-        "open": prices,
-        "high": [p * 1.01 for p in prices],
-        "low": [p * 0.99 for p in prices],
-        "close": prices,
-        "volume": volumes,
+        "timestamp": pd.date_range("2026-01-01", periods=n, freq=freq),
+        "open": s.shift(1).fillna(s.iloc[0]),
+        "high": s * 1.003,
+        "low": s * 0.997,
+        "close": s,
+        "volume": [1000.0] * n,
     })
 
 
-def test_compute_stats_overall():
-    """验证整体统计计算。"""
-    hits = [
-        BacktestHit("A/USDT", "2026-01-15", 14, 0.10, 0.3, 0.65,
-                     {"3d": 0.05, "7d": 0.10, "14d": 0.15, "30d": 0.20}),
-        BacktestHit("B/USDT", "2026-01-20", 10, 0.08, 0.4, 0.50,
-                     {"3d": -0.03, "7d": 0.02, "14d": -0.05, "30d": 0.08}),
-        BacktestHit("C/USDT", "2026-02-01", 12, 0.12, 0.2, 0.35,
-                     {"3d": 0.02, "7d": -0.01, "14d": None, "30d": None}),
-    ]
+# ─── simulate_e0v1e_exit ─────────────────────────────────────────────────
+
+def test_e0v1e_exit_fastk_profit():
+    """盈利时 fastk 超阈值 → 收盘获利离场。"""
+    entry = 100.0
+    closes = np.array([100.5, 101.0, 102.0])
+    highs = closes + 0.2
+    lows = closes - 0.2
+    fastk = np.array([50.0, 60.0, 90.0])
+    cci = np.array([0.0, 0.0, 0.0])
+    sim = simulate_e0v1e_exit(highs, lows, closes, fastk, cci, entry, DEFAULT_CFG)
+    assert sim.exit_reason == "fastk_profit"
+    assert sim.return_pct > 0
+    assert sim.exit_idx == 3
+
+
+def test_e0v1e_exit_trailing():
+    """涨超 +3% 启动跟踪，从峰值回撤 0.2% 触发。"""
+    entry = 100.0
+    highs = np.array([101.0, 104.0, 104.0])
+    lows = np.array([100.5, 103.0, 103.0])   # 峰值 104 → 103.792 触发
+    closes = np.array([100.8, 103.9, 103.2])
+    fastk = np.zeros(3)
+    cci = np.zeros(3)
+    sim = simulate_e0v1e_exit(highs, lows, closes, fastk, cci, entry, DEFAULT_CFG)
+    assert sim.exit_reason == "trailing"
+    assert sim.return_pct > 0.03
+
+
+def test_e0v1e_exit_hard_stop():
+    entry = 100.0
+    closes = np.array([90.0, 70.0])
+    highs = closes + 1
+    lows = closes - 1
+    sim = simulate_e0v1e_exit(highs, lows, closes, np.zeros(2), np.zeros(2), entry, DEFAULT_CFG)
+    assert sim.exit_reason == "stop_loss"
+    assert abs(sim.return_pct + DEFAULT_CFG["hard_stop_loss"]) < 1e-9
+
+
+def test_e0v1e_exit_cci_loss():
+    """小亏（>-3%）时 cci>80 → 提前离场。"""
+    entry = 100.0
+    closes = np.array([99.5, 99.0])
+    highs = closes + 0.2
+    lows = closes - 0.2
+    fastk = np.array([50.0, 50.0])
+    cci = np.array([0.0, 100.0])
+    sim = simulate_e0v1e_exit(highs, lows, closes, fastk, cci, entry, DEFAULT_CFG)
+    assert sim.exit_reason == "cci_loss"
+    assert -0.03 < sim.return_pct < 0
+
+
+def test_e0v1e_exit_time():
+    entry = 100.0
+    n = 5
+    closes = np.full(n, 100.1)
+    cfg = {**DEFAULT_CFG, "max_hold_bars": n}
+    sim = simulate_e0v1e_exit(closes + 0.1, closes - 0.1, closes, np.zeros(n), np.zeros(n), entry, cfg)
+    assert sim.exit_reason == "time"
+    assert sim.exit_idx == n
+
+
+def test_e0v1e_exit_no_data():
+    sim = simulate_e0v1e_exit(np.array([]), np.array([]), np.array([]),
+                              np.array([]), np.array([]), 100.0, DEFAULT_CFG)
+    assert sim.exit_reason == "no_data"
+
+
+# ─── simulate_bracket_exit ───────────────────────────────────────────────
+
+def test_bracket_long_take_profit():
+    sim = simulate_bracket_exit(
+        highs=np.array([101.0, 105.0]), lows=np.array([99.5, 102.0]),
+        closes=np.array([100.5, 104.0]),
+        entry_price=100.0, stop_loss=98.0, take_profit=104.0, max_hold_bars=10,
+    )
+    assert sim.exit_reason == "take_profit"
+    assert abs(sim.return_pct - 0.04) < 1e-9
+
+
+def test_bracket_long_stop_loss_conservative_same_bar():
+    """同一根 bar 双触发按止损计（保守）。"""
+    sim = simulate_bracket_exit(
+        highs=np.array([106.0]), lows=np.array([97.0]), closes=np.array([100.0]),
+        entry_price=100.0, stop_loss=98.0, take_profit=104.0, max_hold_bars=10,
+    )
+    assert sim.exit_reason == "stop_loss"
+
+
+def test_bracket_short_directions():
+    sim = simulate_bracket_exit(
+        highs=np.array([100.5, 101.0]), lows=np.array([99.0, 95.0]),
+        closes=np.array([100.0, 96.0]),
+        entry_price=100.0, stop_loss=103.0, take_profit=96.0, max_hold_bars=10,
+        is_short=True,
+    )
+    assert sim.exit_reason == "take_profit"
+    assert abs(sim.return_pct - 0.04) < 1e-9
+
+
+def test_bracket_time_exit():
+    sim = simulate_bracket_exit(
+        highs=np.array([101.0] * 3), lows=np.array([99.5] * 3),
+        closes=np.array([100.2] * 3),
+        entry_price=100.0, stop_loss=98.0, take_profit=104.0, max_hold_bars=3,
+    )
+    assert sim.exit_reason == "time"
+
+
+# ─── run_backtest 集成 ───────────────────────────────────────────────────
+
+def _oversold_wave_df(n_waves: int = 3) -> pd.DataFrame:
+    """多次「陡升→急跌→回升」波，让 e0v1e 有多个入场点。"""
+    closes: list[float] = [100.0]
+    for _ in range(n_waves):
+        p = closes[-1]
+        closes += list(p * np.cumprod([1.006] * 120))           # 陡升
+        peak = closes[-1]
+        closes += list(peak * np.cumprod([(1 - 0.06) ** (1 / 5)] * 5))  # 急跌 6%
+        closes += list(np.linspace(closes[-1], peak * 0.99, 60))        # 回升
+    return _make_klines(closes)
+
+
+def test_run_backtest_e0v1e_finds_hits():
+    klines = {"AAA/USDT": _oversold_wave_df()}
+    hits = run_backtest(klines, {"btc_gate": {"enabled": False}}, mode=MODE_E0V1E)
+    assert len(hits) >= 1
+    h = hits[0]
+    assert h.mode == MODE_E0V1E
+    assert h.exit_reason in ("fastk_profit", "trailing", "cci_loss", "stop_loss", "time", "no_data")
+    assert h.signal_type in ("buy_1", "buy_new")
+
+
+def test_run_backtest_e0v1e_cooldown_dedup():
+    """冷却期内不重复入场：命中间隔 ≥ cooldown_bars。"""
+    klines = {"AAA/USDT": _oversold_wave_df()}
+    config = {"btc_gate": {"enabled": False}, "e0v1e": {"cooldown_bars": 96}}
+    hits = run_backtest(klines, config, mode=MODE_E0V1E)
+    times = [pd.Timestamp(h.detect_date) for h in hits]
+    for a, b in zip(times, times[1:]):
+        assert (b - a) >= pd.Timedelta(minutes=5 * 96)
+
+
+def test_run_backtest_btc_gate_blocks_long():
+    """BTC 全程走熊时（低于 EMA），e0v1e 多头信号应被拦截。"""
+    sym_df = _oversold_wave_df()
+    n = len(sym_df)
+    btc_df = _make_klines(list(np.linspace(60000, 40000, n)))  # 持续阴跌 → 熊市
+    klines = {"AAA/USDT": sym_df, "BTC/USDT": btc_df}
+    hits_gated = run_backtest(klines, {"btc_gate": {"enabled": True}}, mode=MODE_E0V1E)
+    hits_free = run_backtest(klines, {"btc_gate": {"enabled": False}}, mode=MODE_E0V1E)
+    gated_aaa = [h for h in hits_gated if h.symbol == "AAA/USDT"]
+    free_aaa = [h for h in hits_free if h.symbol == "AAA/USDT"]
+    assert len(free_aaa) > 0
+    assert len(gated_aaa) < len(free_aaa)
+
+
+def test_run_backtest_smc_smoke():
+    """SMC 回测在随机游走数据上跑通不抛异常。"""
+    rng = np.random.default_rng(7)
+    closes = list(100 * np.exp(np.cumsum(rng.normal(0, 0.012, 400))))
+    klines = {"BBB/USDT": _make_klines(closes, freq="4h")}
+    hits = run_backtest(klines, {"btc_gate": {"enabled": False}}, mode=MODE_SMC)
+    for h in hits:
+        assert h.mode == MODE_SMC
+        assert h.exit_reason in ("stop_loss", "take_profit", "time", "no_data")
+
+
+def test_run_backtest_invalid_mode():
+    with pytest.raises(ValueError):
+        run_backtest({}, {}, mode="fib")
+    assert VALID_MODES == ("e0v1e", "smc")
+
+
+# ─── 统计 ────────────────────────────────────────────────────────────────
+
+def _hit(ret: float | None, reason: str = "fastk_profit", date: str = "2026-01-01") -> BacktestHit:
+    return BacktestHit(
+        symbol="X/USDT", detect_date=date, score=0.5,
+        exit_reason=reason, exit_return=ret, bars_held=10,
+        returns={"1h": ret},
+    )
+
+
+def test_compute_stats_exit_based():
+    hits = [_hit(0.02), _hit(0.03), _hit(-0.01, reason="cci_loss"), _hit(None, reason="no_data")]
     stats = compute_stats(hits)
-
-    assert stats["total_hits"] == 3
-    overall = stats["overall"]
-    assert "3d" in overall
-    assert overall["3d"]["count"] == 3
-    assert abs(overall["3d"]["win_rate"] - 2 / 3) < 0.01
-    assert abs(overall["3d"]["mean"] - (0.05 - 0.03 + 0.02) / 3) < 0.001
+    assert stats["total_hits"] == 4
+    assert stats["exit"]["count"] == 3
+    assert abs(stats["exit"]["win_rate"] - 2 / 3) < 1e-9
+    assert "cci_loss" in stats["by_exit_reason"]
+    assert stats["horizon"]["1h"]["count"] == 3
 
 
-def test_compute_stats_by_score_tier():
-    """验证按评分分档统计。"""
-    hits = [
-        BacktestHit("A/USDT", "2026-01-15", 14, 0.10, 0.3, 0.65,
-                     {"3d": 0.05, "7d": 0.10, "14d": 0.15, "30d": 0.20}),
-        BacktestHit("B/USDT", "2026-01-20", 10, 0.08, 0.4, 0.50,
-                     {"3d": -0.03, "7d": 0.02, "14d": -0.05, "30d": 0.08}),
-        BacktestHit("C/USDT", "2026-02-01", 12, 0.12, 0.2, 0.35,
-                     {"3d": 0.02, "7d": -0.01, "14d": None, "30d": None}),
-    ]
-    stats = compute_stats(hits)
-
-    tiers = stats["by_tier"]
-    assert tiers["high"]["3d"]["count"] == 1
-    assert tiers["mid"]["3d"]["count"] == 1
-    assert tiers["low"]["3d"]["count"] == 1
-    assert tiers["high"]["3d"]["win_rate"] == 1.0
-    assert tiers["low"]["3d"]["win_rate"] == 1.0
-
-
-def test_format_stats_contains_key_info():
-    """验证格式化输出包含关键信息。"""
-    hits = [
-        BacktestHit("A/USDT", "2026-01-15", 14, 0.10, 0.3, 0.65,
-                     {"3d": 0.05, "7d": 0.10, "14d": 0.15, "30d": 0.20}),
-    ]
-    stats = compute_stats(hits)
-    output = format_stats(stats)
-
-    assert "整体统计" in output
-    assert "3d" in output
-    assert "7d" in output
-    assert "胜率" in output
-    assert "高分" in output
-    assert "中分" in output
-    assert "低分" in output
-
-
-def test_backtest_empty_input():
-    """空K线输入应返回空命中列表。"""
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits = run_backtest({}, config)
-    assert hits == []
-
-
-def test_backtest_no_match():
-    """持续上涨的K线不应命中任何形态。"""
-    prices = [100 + i * 2 for i in range(60)]
-    volumes = [1000] * 60
-    df = _make_klines(prices, volumes)
-
-    config = {
-        "window_min_days": 7,
-        "window_max_days": 14,
-        "volume_ratio": 0.5,
-        "drop_min": 0.05,
-        "drop_max": 0.15,
-        "max_daily_change": 0.05,
-    }
-    hits = run_backtest({"UP/USDT": df}, config)
-    assert len(hits) == 0
+def test_format_stats_renders():
+    hits = [_hit(0.02), _hit(-0.01, reason="stop_loss")]
+    out = format_stats(compute_stats(hits))
+    assert "出场模拟统计" in out
+    assert "按出场原因" in out
+    assert "固定持有期对照" in out
 
 
 def test_split_hits_by_median_date():
-    hits = [
-        BacktestHit("A/USDT", "2026-01-01", 14, 0.1, 0.3, 0.7, {"3d": 0.01}),
-        BacktestHit("B/USDT", "2026-03-01", 14, 0.1, 0.3, 0.7, {"3d": 0.02}),
-    ]
+    hits = [_hit(0.01, date=f"2026-01-0{i}") for i in range(1, 5)]
     early, late = split_hits_by_median_date(hits)
-    assert len(early) == 1 and early[0].symbol == "A/USDT"
-    assert len(late) == 1 and late[0].symbol == "B/USDT"
-
-
-def test_compute_signal_verification_splits():
-    hits = [
-        BacktestHit("A/USDT", "2026-01-01", 14, 0.1, 0.3, 0.65, {"3d": 0.05}),
-        BacktestHit("B/USDT", "2026-02-01", 14, 0.1, 0.3, 0.65, {"3d": -0.02}),
-        BacktestHit("C/USDT", "2026-03-01", 14, 0.1, 0.3, 0.35, {"3d": 0.01}),
-    ]
-    sv = compute_signal_verification_splits(hits, min_score=0.6, period="3d")
-    assert sv["full"]["count"] == 2
-    txt = format_signal_verification(sv)
-    assert "Signal 分段验证" in txt
-    assert "后半段" in txt
-
-
-def test_run_backtest_unknown_mode_raises():
-    """未知 mode 必须抛错,避免静默回退掩盖问题。"""
-    with pytest.raises(ValueError):
-        run_backtest({}, {}, mode="not_a_mode")
-
-
-def test_run_backtest_valid_modes_accept_empty_input():
-    """所有合法 mode 在空输入下均返回空列表(冒烟测试,确保分发表覆盖)。"""
-    for mode in VALID_MODES:
-        hits = run_backtest({}, {}, mode=mode)
-        assert hits == [], f"mode={mode} 在空输入下应返回 []"
-
-
-def test_build_btc_bullish_map_with_btc_data():
-    """_build_btc_bullish_map 在有 BTC 数据时返回 date->bool 映射。"""
-    from scanner.backtest import _build_btc_bullish_map
-    n = 60
-    # 构造一个明显趋势向上的 BTC 序列(close 一路涨)
-    prices = [100 + i * 1.5 for i in range(n)]
-    btc_df = _make_klines(prices, [1000] * n)
-    by_date = _build_btc_bullish_map({"BTC/USDT": btc_df}, ema_period=20)
-
-    assert len(by_date) > 0
-    # 数据足量后所有日子都应是 bullish (close > EMA)
-    bullish_count = sum(1 for v in by_date.values() if v)
-    assert bullish_count >= len(by_date) * 0.8, "趋势向上时大部分日子应识别为 bullish"
-
-
-def test_build_btc_bullish_map_without_btc_returns_empty():
-    """klines 中无 BTC 时返回空 dict (调用方应回退)。"""
-    from scanner.backtest import _build_btc_bullish_map
-    btc_df = _make_klines([100] * 30, [1000] * 30)
-    out = _build_btc_bullish_map({"ETH/USDT": btc_df}, ema_period=10)
-    assert out == {}
-
-
-def test_build_btc_bullish_map_insufficient_data():
-    """BTC 数据不足 ema_period 时返回空 dict。"""
-    from scanner.backtest import _build_btc_bullish_map
-    btc_df = _make_klines([100] * 5, [1000] * 5)
-    out = _build_btc_bullish_map({"BTC/USDT": btc_df}, ema_period=50)
-    assert out == {}
-
+    assert len(early) == 2 and len(late) == 2

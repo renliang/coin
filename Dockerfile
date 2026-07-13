@@ -2,14 +2,10 @@
 FROM python:3.11-slim
 WORKDIR /app
 
-# System deps
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc g++ && \
-    rm -rf /var/lib/apt/lists/*
-
-# Python deps (split for better caching)
+# Python deps（全部有预编译 wheel，无需 gcc；国内机用腾讯云 pypi 镜像）
 COPY requirements.prod.txt ./
-RUN pip install --no-cache-dir -r requirements.prod.txt
+RUN pip install --no-cache-dir -i https://mirrors.cloud.tencent.com/pypi/simple \
+    -r requirements.prod.txt
 
 # App code
 COPY scanner/ ./scanner/

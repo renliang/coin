@@ -1,83 +1,66 @@
-divergence:
-  # 校准历史:
-  #   2026-05-06 180d: score 与未来收益相关系数仅 +0.08, [0.65, 0.75) 30d 均值 +4.6%。
-  #   2026-05-11 365d 复核: ≥0.75 ≥0.80 都不再有 alpha (180d 是 17 样本噪声),
-  #   整段 ≥0.65 期望接近 0。max_score 上限不再有理论支持, 已移除。
-  #
-  # BTC 大盘过滤 (2026-05-11 校准):
-  #   EMA50 是最佳周期 (≥0.75 牛市 vs 熊市: 3d 胜率 +9.5%, 7d 均值 +7%)。
-  #   仅对 ≥0.75 的高分启用过滤; 甜区 [0.65, 0.75) 不过滤 (3d 牛市反而 -2%)。
-  min_score: 0.65
+# 策略配置 — 2026-07-10 起全面切换到开源方案：
+#   e0v1e: ssssi/freqtrade_strs 的 E0V1E 策略（币安实盘跟单验证的 5m 均值回归）
+#   smc:   joshyattridge/smart-money-concepts 的结构回踩（BOS/CHoCH + Order Block）
+#   btc_gate: NostalgiaForInfinity 式 BTC 全局保护门
+# 自研策略（fib/divergence/rebound）已下线删除。
+
+e0v1e:
+  # 时间框架校准 (2026-07-10 实测): 原版 5m 在当前市场波动率下
+  # close<SMA15×0.973 与 RSI(14)>42 几乎互斥, 30 天 0 触发;
+  # 15m 亦近 0; 1h 密度合理 (6 币 30 天 33 次)。条件语义不变, 仅换周期。
+  timeframe: "1h"
+  scan_bars: 500           # 扫描拉取根数（指标预热约 40 根）
   top_n: 20
-  btc_filter: true
-  btc_ema: 50
-  btc_filter_min_score: 0.75
-fib:
-  direction: both                 # both | long_only | short_only
-  retracement_levels: [0.382, 0.5, 0.618, 0.786]
-  extension_levels: [1.272, 1.618]
-  golden_zone: [0.5, 0.618]
-  fib_tolerance: 0.015
-  pivot_left: 5
-  pivot_right: 5
-  min_swing_pct: 0.10
-  volume_spike_ratio: 1.2
-  volume_avg_period: 20
-  structure_lookback: 10
-  min_score: 0.80
+  min_score: 0.0           # 入场条件本身即门槛；score 仅用于排序
+  hold_days: 2
+  # 入场参数（原版 hyperopt 默认值，不建议乱动）
+  buy_rsi_fast: 40
+  buy_rsi: 42
+  buy_sma_ratio: 0.973
+  buy_cti: 0.69
+  # 出场参数（回测模拟用）
+  sell_fastk: 84
+  trailing_offset: 0.03
+  trailing_pct: 0.002
+  hard_stop_loss: 0.25
+  cooldown_bars: 8         # 原版 96根@5m=8h, 换算 1h 周期 → 8 根
+  max_hold_bars: 48        # 时间止损 48h
+
+smc:
+  swing_length: 5          # 2026-07-10 实测: 10 在 4h 上 OB 过稀, 5 候选密度翻倍
+  structure_lookback: 60   # BOS/CHoCH 确认距今不超过 N 根(4h)
+  rr: 2.0
+  sl_buffer: 0.005
+  min_score: 0.5
   top_n: 20
-  trend_gate:
-    enabled: true
-    timeframes: ["4h", "8h", "12h", "1d"]
-    ema_period: 25
-    min_align: 4        # = 周期数，严格全对齐；调小（如 3）容忍大级别滞后一拍
-  weights:
-    price_action: 0.35
-    fib: 0.25
-    volume: 0.25
-    structure: 0.15
+  hold_days: 7
+  scan_bars: 720           # 4h × 720 ≈ 120 天
+  backtest_stride: 6       # 回测每 6 根(1天)评估一次
+  max_hold_bars: 42        # 回测持仓上限 4h×42=7天
+
+btc_gate:
+  enabled: true
+  ema_period: 50           # BTC(4h) < EMA50 → 禁多
+  drop_lookback: 12        # 近 12 根(48h)
+  drop_pct: 0.06           # 累跌 ≥6% 急跌禁多；EMA 上方急涨 ≥6% 禁空
 
 proxy:
   https: "http://127.0.0.1:7897"
-rebound:
-  # 4h 序贯筑底反弹（Wyckoff：放量主底 + 缩量 retest + 反转K + 低周期 MSS 确认）
-  climax_lookback: 120
-  retest_window: 12
-  drop_pct: 0.10
-  vol_spike: 2.0
-  dryup_ratio: 0.7
-  spring_pct: 0.03
-  retest_band: 0.25
-  near_low_pct: 0.03
-  confirm_timeframes: ["1h", "30m", "15m"]
-  min_align: 2
-  pivot_left: 5
-  pivot_right: 5
-  sl_atr_mult: 0.3
-  tp_r: 2.0
-  min_score: 0.6
-  top_n: 20
+
 schedule:
   monitor_interval: 60
   scan_time: 08:03
+
 signal:
   atr_period: 14
   atr_sl_multiplier: 2.0
   atr_tp_multiplier: 3.0
-  confirmation: true
-  confirmation_min_pass: 4
   hold_days: 3
-  max_stop_loss: 0.05
-  min_score: 0.84
+  max_stop_loss: 0.05      # 展示层止损收紧上限（e0v1e 原版硬止损 25% 会被收紧展示）
+  min_score: 0.0
   stop_loss: 0.05
   take_profit: 0.08
-  # 跟踪止盈 (2026-06-09 校准: 44币吸筹 + 51币底背离 历史回测)
-  # trail=0.25 / sl=0.15 / hold=30 → 吸筹平均+20.4% 底背离+17.4%, 完胜死拿(-10%)。
-  # 15%跟踪对加密太紧(伤收益), 30%基本退化成死扛到期; 25%为甜区。
-  trailing_enabled: true
-  trailing_stop: 0.25
-  trailing_sl: 0.15
-  trailing_max_hold: 30
+
 # 直连币安下单链路已移除：所有模式只产出推荐 + 钉钉推送，不下单。
 # 行情数据走 Binance 公开端点，无需 API Key。
 

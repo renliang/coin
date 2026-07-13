@@ -3,8 +3,6 @@
 import argparse
 import sys
 
-from dataclasses import replace
-
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
@@ -15,35 +13,29 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command")
 
     # ── scan ──────────────────────────────────────────────
-    p_scan = sub.add_parser("scan", help="扫描信号（斐波/背离/反弹）")
+    p_scan = sub.add_parser("scan", help="扫描信号（e0v1e 超卖回归 / smc 结构回踩）")
     p_scan.add_argument(
         "--mode", "-m",
-        choices=["divergence", "fib", "rebound"],
-        default="fib",
-        help="扫描模式 (默认: fib)",
+        choices=["e0v1e", "smc"],
+        default="e0v1e",
+        help="扫描模式 (默认: e0v1e)",
     )
     p_scan.add_argument("--top", type=int, help="输出前 N 个结果")
     p_scan.add_argument("--symbols", nargs="+", help="直接指定交易对")
-    p_scan.add_argument("--no-confirm", action="store_true", help="关闭多指标共振过滤")
 
     # ── backtest ──────────────────────────────────────────
-    p_bt = sub.add_parser("backtest", help="回测验证形态有效性")
+    p_bt = sub.add_parser("backtest", help="回测验证（按策略真实出场规则模拟）")
     p_bt.add_argument(
         "--mode", "-m",
-        choices=["divergence", "fib", "rebound"],
-        default="fib",
-        help="回测模式 (默认: fib)",
+        choices=["e0v1e", "smc"],
+        default="e0v1e",
+        help="回测模式 (默认: e0v1e)",
     )
-    p_bt.add_argument("--days", type=int, default=180, help="历史 K 线天数 (默认 180)")
+    p_bt.add_argument("--days", type=int, default=30,
+                      help="历史天数 (默认 30；e0v1e 为 5m 数据自动分页拉取)")
     p_bt.add_argument("--symbols", nargs="+", help="直接指定交易对")
-    p_bt.add_argument("--verify-signal", action="store_true", help="对比 signal 门槛下收益")
-    # divergence 大盘过滤覆盖 (仅 mode=divergence 生效)
-    p_bt.add_argument("--btc-filter", dest="btc_filter", action="store_true", default=None,
-                      help="[divergence] 强制开启 BTC EMA 过滤 (覆盖 config)")
-    p_bt.add_argument("--no-btc-filter", dest="btc_filter", action="store_false",
-                      help="[divergence] 强制关闭 BTC EMA 过滤 (覆盖 config)")
-    p_bt.add_argument("--btc-ema", type=int, default=None,
-                      help="[divergence] BTC EMA 周期 (默认 50)")
+    p_bt.add_argument("--no-btc-gate", dest="btc_gate", action="store_false", default=None,
+                      help="强制关闭 BTC 全局保护门 (覆盖 config)")
 
     # ── track ─────────────────────────────────────────────
     sub.add_parser("track", help="查看所有跟踪中的币种")
@@ -53,28 +45,11 @@ def main(argv: list[str] | None = None) -> None:
     p_hist.add_argument("symbol", help="交易对，如 ZIL/USDT")
 
     # ── serve ─────────────────────────────────────────────
-    sub.add_parser("serve", help="常驻模式：定时扫描 + 自动下单 + 订单监控")
+    sub.add_parser("serve", help="常驻模式：定时扫描 + 晨报 + 钉钉推送")
 
     # ── stats ─────────────────────────────────────────────
     p_stats = sub.add_parser("stats", help="信号成功率统计")
     p_stats.add_argument("--json-only", action="store_true", help="仅导出 JSON")
-
-    # ── optimize ──────────────────────────────────────────
-    p_opt = sub.add_parser("optimize", help="参数优化与模型管理")
-    p_opt.add_argument(
-        "action",
-        nargs="?",
-        default="run",
-        choices=["run", "report"],
-        help="run=运行优化, report=查看当前参数 (默认: run)",
-    )
-    p_opt.add_argument("--days", type=int, default=180, help="回测历史天数")
-    p_opt.add_argument("--symbols", nargs="+", help="直接指定交易对")
-    p_opt.add_argument("--mode", default="fib",
-                       choices=["fib"], help="优化哪个模式 (仅 fib)")
-
-    # ── retrain ───────────────────────────────────────────
-    sub.add_parser("retrain", help="收集反馈 + 重训练 ML 模型")
 
     # ── digest ────────────────────────────────────────────
     p_digest = sub.add_parser("digest", help="生成每日 Markdown 晨报 (BTC regime + Top N 信号)")
@@ -133,15 +108,11 @@ def main(argv: list[str] | None = None) -> None:
     # ── 延迟导入，只在实际运行时加载 ──
     from main import (
         load_config,
-        run_divergence,
-        run_fib,
-        run_rebound,
+        run_e0v1e,
+        run_smc,
         run_backtest_cli,
         run_serve,
         run_stats,
-        run_optimize_cli,
-        run_retrain_cli,
-        run_optimize_report_cli,
         run_portfolio_status,
         run_portfolio_rebalance,
         run_portfolio_report,
@@ -151,36 +122,26 @@ def main(argv: list[str] | None = None) -> None:
         show_history,
     )
 
-    config, signal_config, trading_config, schedule_config, portfolio_config = load_config(args.config)
+    config, signal_config, schedule_config, portfolio_config = load_config(args.config)
 
     if args.command == "scan":
-        if args.no_confirm:
-            signal_config = replace(signal_config, confirmation=False)
-        # CLI 手动扫描只刷数据，不自动下单。下单由 serve 模式的每日 cron 统一负责。
-        if args.mode == "divergence":
-            run_divergence(config, signal_config, top_n=args.top, symbols_override=args.symbols)
-        elif args.mode == "rebound":
-            run_rebound(config, signal_config, top_n=args.top, symbols_override=args.symbols)
+        # CLI 手动扫描只刷数据。全系统只推荐，不下单。
+        if args.mode == "smc":
+            run_smc(config, signal_config, top_n=args.top, symbols_override=args.symbols)
         else:
-            run_fib(config, signal_config, top_n=args.top, symbols_override=args.symbols)
+            run_e0v1e(config, signal_config, top_n=args.top, symbols_override=args.symbols)
 
     elif args.command == "backtest":
-        # CLI 显式覆盖 divergence.btc_filter / btc_ema(便于 A/B 对比),仅 divergence 生效。
-        if args.mode == "divergence":
-            div_cfg = config.get("divergence", {}) if isinstance(config.get("divergence"), dict) else {}
-            div_cfg = dict(div_cfg)
-            if args.btc_filter is not None:
-                div_cfg["btc_filter"] = args.btc_filter
-            if args.btc_ema is not None:
-                div_cfg["btc_ema"] = args.btc_ema
+        if args.btc_gate is not None:
+            gate_cfg = dict(config.get("btc_gate") or {})
+            gate_cfg["enabled"] = args.btc_gate
             config = dict(config)
-            config["divergence"] = div_cfg
+            config["btc_gate"] = gate_cfg
         run_backtest_cli(
             config, signal_config,
             days=args.days,
             mode=args.mode,
             symbols_override=args.symbols,
-            verify_signal=args.verify_signal,
         )
 
     elif args.command == "track":
@@ -190,21 +151,11 @@ def main(argv: list[str] | None = None) -> None:
         show_history(args.symbol)
 
     elif args.command == "serve":
-        run_serve(config, signal_config, trading_config, schedule_config,
+        run_serve(config, signal_config, schedule_config,
                   portfolio_config=portfolio_config)
 
     elif args.command == "stats":
         run_stats(json_only=args.json_only)
-
-    elif args.command == "optimize":
-        if args.action == "report":
-            run_optimize_report_cli(mode=args.mode)
-        else:
-            run_optimize_cli(config, signal_config, days=args.days,
-                             symbols_override=args.symbols, mode=args.mode)
-
-    elif args.command == "retrain":
-        run_retrain_cli()
 
     elif args.command == "digest":
         from cli.digest import run_digest_cli

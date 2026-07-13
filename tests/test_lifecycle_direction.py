@@ -1,7 +1,6 @@
-"""验证 lifecycle 对 fib 空单的方向判断正确（TP/SL 转换 + 未实现盈亏符号）。
+"""验证 lifecycle 对空单的方向判断正确（TP/SL 转换 + 未实现盈亏符号）。
 
-回归：旧逻辑用 signal_type == "顶背离" 判方向，会把 fib 空单（斐波回调空/结构突破空）
-当成多单 —— 止盈止损方向反、盈亏符号反。
+空头信号类型现仅有 SMC看空（BEARISH_SIGNAL_TYPES）。
 """
 
 import pytest
@@ -23,7 +22,7 @@ def _capture_update(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("bearish_type", ["斐波回调空", "结构突破空", "顶背离"])
+@pytest.mark.parametrize("bearish_type", ["SMC看空"])
 def test_bearish_tp_hit_when_price_falls(monkeypatch, bearish_type):
     # 空单：entry=100, TP=90(下方), SL=110(上方)。价格跌到 85 → 止盈 tp_hit。
     # bug 下会被当多单：current(85) >= tp(90) 为假，转而命中 SL → 误判 sl_hit。
@@ -54,7 +53,7 @@ def test_bullish_tp_hit_when_price_rises(monkeypatch):
 def test_bearish_unrealized_pnl_sign(monkeypatch):
     # fib 空单价格从 100 跌到 90 → 盈利 +10%（bug 会算成 -10%）。
     _set_signals(monkeypatch, [{
-        "id": 3, "symbol": "Z/USDT", "signal_type": "斐波回调空",
+        "id": 3, "symbol": "Z/USDT", "signal_type": "SMC看空",
         "lifecycle_state": "entered", "price": 100.0, "entry_price": 100.0,
     }])
     calls = _capture_update(monkeypatch)

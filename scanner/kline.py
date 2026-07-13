@@ -86,7 +86,24 @@ def fetch_klines(
     try:
         now_ms = exchange.milliseconds()
         since = now_ms - limit * tf_sec * 1000
-        ohlcv = exchange.fetch_ohlcv(fetch_symbol, timeframe=timeframe, since=since, limit=limit)
+        if limit <= 1500:
+            ohlcv = exchange.fetch_ohlcv(fetch_symbol, timeframe=timeframe, since=since, limit=limit)
+        else:
+            # Binance 单次上限 1500 根：从 since 起分页向前拉取（5m 长回测需要）
+            ohlcv = []
+            cursor = since
+            while len(ohlcv) < limit and cursor < now_ms:
+                chunk = exchange.fetch_ohlcv(
+                    fetch_symbol, timeframe=timeframe, since=cursor, limit=1500)
+                if not chunk:
+                    break
+                if ohlcv and chunk[0][0] <= ohlcv[-1][0]:
+                    chunk = [c for c in chunk if c[0] > ohlcv[-1][0]]
+                    if not chunk:
+                        break
+                ohlcv.extend(chunk)
+                cursor = chunk[-1][0] + tf_sec * 1000
+            ohlcv = ohlcv[:limit]
     except (ccxt.BadSymbol, ccxt.ExchangeError):
         return None
     except (ccxt.NetworkError, ccxt.RequestTimeout):

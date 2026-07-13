@@ -6,30 +6,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # Run — subcommand style (requires proxy for Binance API access from China)
-.venv/bin/python main.py scan                      # divergence mode (default)
-.venv/bin/python main.py scan --mode accumulation   # accumulation mode
-.venv/bin/python main.py backtest --days 180        # backtest with 180d history
+.venv/bin/python main.py scan                      # e0v1e mode (default)
+.venv/bin/python main.py scan --mode smc            # SMC structure mode
+.venv/bin/python main.py backtest --mode e0v1e --days 30   # exit-simulation backtest
+.venv/bin/python main.py backtest --mode smc --days 120 --no-btc-gate
 .venv/bin/python main.py track                      # show tracked symbols
 .venv/bin/python main.py history ZIL/USDT           # single symbol history
 .venv/bin/python main.py serve                      # daemon mode with scheduler
 .venv/bin/python main.py stats                      # performance stats
-.venv/bin/python main.py optimize run               # Optuna param optimization
-.venv/bin/python main.py optimize report            # view optimized params
-.venv/bin/python main.py retrain                    # retrain ML model
+.venv/bin/python main.py digest                     # daily markdown report
+.venv/bin/python main.py levels SOL                 # S/R levels for one symbol
+.venv/bin/python main.py positioning SOL            # long/short ratio structure
 
 # Portfolio (组合管理)
 .venv/bin/python main.py portfolio status            # 查看策略权重
 .venv/bin/python main.py portfolio rebalance         # 手动再平衡
 .venv/bin/python main.py portfolio report            # 生成绩效报告
 
-# Legacy flag style still works (with deprecation notice):
-.venv/bin/python main.py --mode divergence          # → scan --mode divergence
-.venv/bin/python main.py --backtest --days 180      # → backtest --days 180
-
 # Test
 .venv/bin/pytest tests/ -v                         # all tests
-.venv/bin/pytest tests/test_detector.py -v         # single file
-.venv/bin/pytest tests/test_detector.py::TestVolumeDecline::test_volume_declining_passes -v  # single test
+.venv/bin/pytest tests/test_e0v1e_detector.py -v   # single file
 
 # Install
 .venv/bin/pip install -r requirements.txt
@@ -37,48 +33,46 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Architecture
 
-Binance crypto scanner with 2 scan modes (accumulation, divergence) + backtest, running as a CLI tool.
+Binance crypto scanner，纯扫描推荐系统（不下单）。2026-07-10 起策略全面切换为开源方案，自研策略（fib/divergence/rebound/accumulation）已删除：
 
-**Data pipeline (all modes):**
+- **e0v1e** — 移植自 [ssssi/freqtrade_strs](https://github.com/ssssi/freqtrade_strs) 的 E0V1E 策略（币安实盘跟单验证）。均值回归做多：`rsi_slow 下降 & rsi_fast<40 & rsi>42 & close<SMA15×0.973 & cti<0.69`。胜率来自出场结构：fastk>84 获利即走 + 跟踪止盈（+3% 启动、回撤 0.2%）+ cci 早停。原版 5m 在当前市场触发率为 0（close<SMA×0.973 与 rsi>42 互斥），默认已换 1h（条件语义不变）。
+- **smc** — 基于 [joshyattridge/smart-money-concepts](https://github.com/joshyattridge/smart-money-concepts) 库（4h）。BOS/CHoCH 结构确认 + Order Block 回踩入场，SL=OB 对侧，TP=RR 2。注意 smc.ob 语义：价格一触及 OB 即标记 MitigatedIndex——"回踩时点"就是 MitigatedIndex==当前 bar。
+- **btc_gate** — NostalgiaForInfinity 式 BTC 全局保护：BTC(4h)<EMA50 或 48h 急跌 ≥6% → 禁多；EMA 上方急涨 → 禁空。
+
+**Data pipeline (both modes):**
 ```
 config.yaml → load_config()
-  → fetch_futures_symbols()     # Binance USDM ∩ spot intersection
-  → fetch_klines_batch()        # daily OHLCV via ccxt
-  → detect / score              # mode-specific detection
-  → rank_results()              # top_n by score
-  → generate_signals()          # entry/stop-loss/take-profit
-  → save_scan() + results/      # SQLite + JSON/TXT output
+  → btc_gate                     # BTC 全局方向门（NFI 思想）
+  → fetch_futures_symbols()      # Binance USDM ∩ spot intersection
+  → fetch_klines_batch()         # e0v1e:1h / smc:4h via ccxt (>1500 根自动分页)
+  → detect_e0v1e / detect_smc    # 开源策略检测
+  → rank_results() → generate_signals()  # preset entry/SL/TP 优先
+  → save_scan() + results/       # SQLite + JSON/TXT output
 ```
 
 **scanner/ module responsibilities:**
-- `kline.py` — Binance API gateway (ccxt). Two instances: `ccxt.binance` (spot) + `ccxt.binanceusdm` (futures). Proxy via `httpsProxy` (ccxt 4.x format).
-- `detector.py` — Accumulation pattern: 4 checks (volume decline, downtrend slope, drop range, daily volatility cap). Tries windows from max→min days.
-- `divergence.py` — MACD divergence: finds pivot pairs where price and DIF diverge. Scores by strength (0.4) + histogram confirmation (0.3) + time reasonableness (0.3).
-- `scorer.py` — Accumulation scoring: volume (0.3) + drop tempering (0.25) + R² (0.25) + smoothness (0.2).
-- `signal.py` — `SignalConfig` + `TradeSignal` dataclasses. Generates entry/SL/TP from score-filtered matches. Bearish signals reverse SL/TP.
-- `backtest.py` — Sliding window historical detection with 3/7/14/30d return stats. Deduplicates within window_max_days.
-- `tracker.py` — SQLite (`scanner.db`): `scans` + `scan_results` tables; `query_scan_results()` for paginated history.
+- `kline.py` — Binance API gateway (ccxt)。`fetch_klines` limit>1500 时自动分页。Proxy via `httpsProxy` (ccxt 4.x)。
+- `indicators.py` — 纯 pandas 指标（RSI Wilder / CTI / STOCHF fastk / CCI / SMA / EMA），无 talib 依赖。
+- `e0v1e_detector.py` — E0V1E 入场检测 + 排序分。`compute_e0v1e_indicators` + `entry_mask` 供扫描与向量化回测共用。
+- `smc_detector.py` — SMC 结构回踩检测（扫描用逐窗版）。
+- `btc_gate.py` — BTC 全局保护门。`precompute_btc_allow` 供回测逐 bar 查询（asof 语义防前视）。
+- `backtest.py` — 按策略真实出场规则逐 bar 模拟（e0v1e: trailing+fastk+cci+硬止损；smc: SL/TP bracket）。统计按 exit_reason 分组，另附固定持有期对照。SMC 回测为单遍向量化（MitigatedIndex 即入场时点）。
+- `signal.py` — `SignalConfig` + `TradeSignal`。检测器 preset_entry/sl/tp 优先，SL 超过 max_stop_loss 时收紧展示。
+- `exit.py` — 通用跟踪止盈模拟纯函数（历史遗留，e0v1e 有专用版本）。
+- `tracker.py` — SQLite (`scanner.db`)；`levels.py`/`positioning.py` — 单币工具命令。
 
-**portfolio/ module responsibilities:**
-- `models.py` — `StrategyResult` (frozen), `PortfolioState` (mutable) dataclasses.
-- `store.py` — SQLite for NAV history, strategy weights, risk events.
-- `allocator.py` — Riskfolio-Lib CVaR weight optimization.
-- `risk.py` — Three-layer risk control (position/strategy/portfolio level).
-- `rebalancer.py` — Drift detection + adjustment calculation.
-- `tracker.py` — QuantStats performance reports (HTML).
-
-**main.py** — CLI entry point with argparse subcommands. Execution paths include scanning, backtesting, portfolio management, and serve mode.
+**portfolio/** — CVaR 权重优化 + 风控 + QuantStats 报告（未变）。
 
 ## Key Conventions
 
 - All exchange data flows through `scanner/kline.py` global singleton pattern (`_exchange`, `_usdm`). Call `set_proxy()` before any API use.
-- ccxt 4.x uses `httpsProxy` (not the old `proxies` dict). Cannot set both `httpProxy` and `httpsProxy`.
-- Detection functions return dataclass results (`DetectionResult`, `DivergenceResult`). `matched=True` / `divergence_type != "none"` means pattern found.
-- Scores are floats in [0, 1]. Signal threshold is `min_score` in config (default 0.6).
-- Tests use `_make_klines()` helper to construct synthetic DataFrames. No external API calls in tests.
+- ccxt 4.x uses `httpsProxy` (not the old `proxies` dict).
+- 检测器返回 frozen dataclass（`E0V1EResult`/`SMCResult`），`matched=True` 表示命中。
+- Scores are floats in [0, 1]，仅用于排序：e0v1e 条件本身即门槛（min_score=0）；smc min_score 默认 0.5。
+- 回测胜率以出场模拟为准（`exit_return`/`exit_reason`），固定持有期仅作对照——旧系统按固定持有期评估胜率是胜率低的元凶之一。
+- Tests use synthetic DataFrames (`_make_klines` helpers)。No external API calls in tests。E0V1E 触发形态：陡升(+0.6%/bar×120) + 短促急跌(5 bar -6%)。
 - Config has sensible defaults in code; YAML overrides are optional per-field.
 - Results output to `results/` directory as timestamped JSON + TXT pairs.
-- Portfolio weights are optimized via CVaR and persisted in SQLite. Three-layer risk control halts trading on excessive drawdown.
 
 ## Language
 

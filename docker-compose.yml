@@ -1,9 +1,20 @@
 services:
+  proxy:
+    # mihomo (clash 内核)：Binance 在国内机被墙，coin 经此容器出海。
+    # 不映射任何宿主端口 —— 仅 docker 内网可访问，机场订阅配置在 ./proxy/config.yaml。
+    image: metacubex/mihomo:latest
+    container_name: coin-proxy
+    restart: unless-stopped
+    volumes:
+      - ./proxy:/root/.config/mihomo
+
   worker:
     build: .
     container_name: coin-worker
     restart: unless-stopped
     command: python main.py serve
+    depends_on:
+      - proxy
     volumes:
       # 持久化数据库和日志（容器重建不丢数据）
       - ./data:/app/data

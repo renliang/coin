@@ -5,7 +5,7 @@ import pandas as pd
 
 from scanner.levels import nearest_support, nearest_resistance
 
-BEARISH_SIGNAL_TYPES = ("顶背离", "看空结构", "斐波回调空", "结构突破空")
+BEARISH_SIGNAL_TYPES = ("SMC看空",)
 
 
 @dataclass
@@ -122,15 +122,16 @@ def _try_sr_entry(
     return entry, sl_price, tp_price, sl_capped
 
 
-def _try_fib_entry(
+def _try_preset_entry(
     m: dict, signal_config: SignalConfig,
 ) -> tuple[float, float, float, bool] | None:
-    """fib 模式：使用检测器预计算的 entry/sl/tp，套用止损/止盈截断。
-    返回 (entry, sl_price, tp_price, sl_capped) 或 None（字段缺失则降级）。
+    """检测器预计算点位路径：使用 preset_entry/preset_sl/preset_tp，
+    套用止损/止盈截断。返回 (entry, sl_price, tp_price, sl_capped) 或
+    None（字段缺失则降级到支撑阻力/折扣路径）。
     """
-    entry = m.get("fib_entry")
-    sl_raw = m.get("fib_sl")
-    tp = m.get("fib_tp")
+    entry = m.get("preset_entry")
+    sl_raw = m.get("preset_sl")
+    tp = m.get("preset_tp")
     if entry is None or sl_raw is None or tp is None or entry <= 0:
         return None
     is_bearish = m.get("signal_type", "") in BEARISH_SIGNAL_TYPES
@@ -170,11 +171,11 @@ def generate_signals(
         atr = m.get("atr", 0)
         use_atr = atr > 0 and not math.isnan(atr)
 
-        # fib 模式：优先用检测器预计算点位
-        if m.get("mode") == "fib":
-            fib = _try_fib_entry(m, signal_config)
-            if fib is not None:
-                entry, sl_price, tp_price, sl_capped = fib
+        # 检测器自带点位时优先使用（e0v1e / smc 都预计算 entry/sl/tp）
+        if m.get("preset_entry") is not None:
+            preset = _try_preset_entry(m, signal_config)
+            if preset is not None:
+                entry, sl_price, tp_price, sl_capped = preset
                 signals.append(TradeSignal(
                     symbol=m["symbol"], price=price, score=score,
                     drop_pct=m.get("drop_pct", 0), volume_ratio=m.get("volume_ratio", 0),
@@ -182,7 +183,7 @@ def generate_signals(
                     stop_loss_price=sl_price, take_profit_price=tp_price,
                     hold_days=signal_config.hold_days, signal_type=signal_type,
                     mode=m.get("mode", ""), sl_capped=sl_capped,
-                    market_cap_m=m.get("market_cap_m", 0.0), entry_method="fib",
+                    market_cap_m=m.get("market_cap_m", 0.0), entry_method="preset",
                     score_breakdown=m.get("score_breakdown"),
                 ))
                 continue

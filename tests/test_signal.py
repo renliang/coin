@@ -95,12 +95,12 @@ def test_trade_params_with_atr():
 
 
 def test_bearish_signal_with_atr():
-    """顶背离+ATR: entry=102.5, SL=entry+2*ATR=106.5, TP=entry-3*ATR=96.5。"""
+    """SMC看空+ATR: entry=102.5, SL=entry+2*ATR=106.5, TP=entry-3*ATR=96.5。"""
     matches = [
         {
             "symbol": "X/USDT", "price": 100.0, "score": 0.70, "atr": 2.0,
             "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-            "signal_type": "顶背离", "mode": "divergence",
+            "signal_type": "SMC看空", "mode": "smc",
         },
     ]
     config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0, hold_days=3)
@@ -108,7 +108,7 @@ def test_bearish_signal_with_atr():
 
     assert len(signals) == 1
     s = signals[0]
-    assert s.signal_type == "顶背离"
+    assert s.signal_type == "SMC看空"
     assert abs(s.entry_price - 102.5) < 0.01
     assert abs(s.stop_loss_price - 106.5) < 0.01   # 102.5 + 2*2.0
     assert abs(s.take_profit_price - 96.5) < 0.01   # 102.5 - 3*2.0
@@ -130,12 +130,12 @@ def test_empty_input():
 
 
 def test_bearish_signal_reverses_sl_tp():
-    """顶背离信号(无ATR): score=0.70, SL/TP用固定百分比。"""
+    """SMC看空信号(无ATR): score=0.70, SL/TP用固定百分比。"""
     matches = [
         {
             "symbol": "X/USDT", "price": 100.0, "score": 0.70,
             "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-            "signal_type": "顶背离", "mode": "divergence",
+            "signal_type": "SMC看空", "mode": "smc",
         },
     ]
     config = SignalConfig(min_score=0.6, stop_loss=0.05, take_profit=0.08, hold_days=3)
@@ -143,7 +143,7 @@ def test_bearish_signal_reverses_sl_tp():
 
     assert len(signals) == 1
     s = signals[0]
-    assert s.signal_type == "顶背离"
+    assert s.signal_type == "SMC看空"
     assert abs(s.entry_price - 102.5) < 0.01
     assert abs(s.stop_loss_price - 107.625) < 0.01
     assert abs(s.take_profit_price - 94.3) < 0.01
@@ -231,13 +231,13 @@ def test_sl_not_capped_when_within_limit():
 
 
 def test_bearish_sl_capped():
-    """顶背离 ATR 止损超出 max_stop_loss 时截断，sl_capped=True。"""
+    """SMC看空 ATR 止损超出 max_stop_loss 时截断，sl_capped=True。"""
     # price=100, score=0.70 → entry=102.5, ATR=10 → raw_sl=122.5 (距离19.5%) > 5%
     # capped: sl = 102.5 * (1 + 0.05) = 107.625
     matches = [
         {"symbol": "X/USDT", "price": 100.0, "score": 0.70, "atr": 10.0,
          "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-         "signal_type": "顶背离", "mode": "divergence"},
+         "signal_type": "SMC看空", "mode": "smc"},
     ]
     config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0,
                           max_stop_loss=0.05)
@@ -256,7 +256,7 @@ def test_tp_capped_when_atr_makes_it_negative():
     matches = [
         {"symbol": "X/USDT", "price": 100.0, "score": 0.70, "atr": 40.0,
          "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-         "signal_type": "顶背离", "mode": "divergence"},
+         "signal_type": "SMC看空", "mode": "smc"},
     ]
     config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0,
                           max_stop_loss=0.05, max_take_profit=0.30)
@@ -292,7 +292,7 @@ def test_tp_not_capped_when_within_limit():
     matches = [
         {"symbol": "X/USDT", "price": 100.0, "score": 0.70, "atr": 2.0,
          "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-         "signal_type": "顶背离", "mode": "divergence"},
+         "signal_type": "SMC看空", "mode": "smc"},
     ]
     config = SignalConfig(min_score=0.6, atr_sl_multiplier=2.0, atr_tp_multiplier=3.0,
                           max_take_profit=0.30)
@@ -388,7 +388,7 @@ def test_existing_tests_unaffected_without_klines_map():
 
 
 def test_sr_path_bearish_used_when_levels_found():
-    """空头（顶背离）有效阻力/支撑时走 SR 路径。
+    """空头（SMC看空）有效阻力/支撑时走 SR 路径。
     对称逻辑：entry = resistance*0.995，TP = support*1.005（支撑上方平仓），SL 在阻力上方。
     """
     price = 100.0
@@ -397,7 +397,7 @@ def test_sr_path_bearish_used_when_levels_found():
     df = _make_sr_df(support, resistance, price)
     matches = [{"symbol": "E/USDT", "price": price, "score": 0.85,
                 "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-                "signal_type": "顶背离", "mode": "divergence"}]
+                "signal_type": "SMC看空", "mode": "smc"}]
     config = SignalConfig(min_score=0.8, max_stop_loss=0.05)
     signals = generate_signals(matches, config, klines_map={"E/USDT": df})
     assert len(signals) == 1
@@ -411,26 +411,25 @@ def test_sr_path_bearish_used_when_levels_found():
 def test_fib_long_signal_uses_precomputed_points():
     matches = [{
         "symbol": "AAA/USDT", "price": 138.0, "score": 0.90,
-        "signal_type": "斐波回调多", "mode": "fib",
-        "fib_entry": 138.2, "fib_sl": 132.0, "fib_tp": 200.0,
+        "signal_type": "超卖反弹·buy_1", "mode": "e0v1e",
+        "preset_entry": 138.2, "preset_sl": 132.0, "preset_tp": 200.0,
         "drop_pct": 0, "volume_ratio": 2.0, "window_days": 0,
     }]
     sigs = generate_signals(matches, SignalConfig(min_score=0.84, max_stop_loss=0.99, max_take_profit=0.99))
     assert len(sigs) == 1
     s = sigs[0]
-    assert s.entry_method == "fib"
+    assert s.entry_method == "preset"
     assert s.entry_price == 138.2
     assert s.stop_loss_price == 132.0
     assert s.take_profit_price == 200.0
 
 
 def test_fib_short_is_bearish():
-    assert "斐波回调空" in BEARISH_SIGNAL_TYPES
-    assert "结构突破空" in BEARISH_SIGNAL_TYPES
+    assert "SMC看空" in BEARISH_SIGNAL_TYPES
     matches = [{
         "symbol": "BBB/USDT", "price": 150.0, "score": 0.90,
-        "signal_type": "斐波回调空", "mode": "fib",
-        "fib_entry": 150.0, "fib_sl": 156.0, "fib_tp": 100.0,
+        "signal_type": "SMC看空", "mode": "smc",
+        "preset_entry": 150.0, "preset_sl": 156.0, "preset_tp": 100.0,
         "drop_pct": 0, "volume_ratio": 2.0, "window_days": 0,
     }]
     sigs = generate_signals(matches, SignalConfig(min_score=0.84, max_stop_loss=0.99, max_take_profit=0.99))
@@ -446,7 +445,7 @@ def test_sr_path_bearish_fallback_when_resistance_too_far():
     df = _make_sr_df(support, resistance, price)
     matches = [{"symbol": "F/USDT", "price": price, "score": 0.85,
                 "drop_pct": 0.0, "volume_ratio": 0.0, "window_days": 0,
-                "signal_type": "顶背离", "mode": "divergence"}]
+                "signal_type": "SMC看空", "mode": "smc"}]
     config = SignalConfig(min_score=0.8, max_stop_loss=0.05)
     signals = generate_signals(matches, config, klines_map={"F/USDT": df})
     assert len(signals) == 1

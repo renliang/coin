@@ -1,4 +1,6 @@
 # Production dependencies (no test/dev tools)
+# portfolio 的 riskfolio-lib/quantstats 为延迟导入且默认 disabled，
+# 不进生产镜像（需要时手动安装）。
 python-dotenv>=1.0.0
 ccxt>=4.0.0
 requests>=2.31.0
@@ -8,9 +10,4 @@ tabulate>=0.9.0
 pyyaml>=6.0.0
 apscheduler>=3.10.0
 httpx>=0.27.0
-optuna>=3.6.0
-lightgbm>=4.3.0
-scikit-learn>=1.4.0
-riskfolio-lib>=6.0.0
-quantstats>=0.0.62
 smartmoneyconcepts>=0.0.27
