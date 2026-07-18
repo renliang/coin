@@ -16,7 +16,7 @@ def main(argv: list[str] | None = None) -> None:
     p_scan = sub.add_parser("scan", help="扫描信号（e0v1e 超卖回归 / smc 结构回踩）")
     p_scan.add_argument(
         "--mode", "-m",
-        choices=["e0v1e", "smc"],
+        choices=["e0v1e", "smc", "macd"],
         default="e0v1e",
         help="扫描模式 (默认: e0v1e)",
     )
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> None:
     p_bt = sub.add_parser("backtest", help="回测验证（按策略真实出场规则模拟）")
     p_bt.add_argument(
         "--mode", "-m",
-        choices=["e0v1e", "smc"],
+        choices=["e0v1e", "smc", "macd"],
         default="e0v1e",
         help="回测模式 (默认: e0v1e)",
     )
@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> None:
         load_config,
         run_e0v1e,
         run_smc,
+        run_macd,
         run_backtest_cli,
         run_serve,
         run_stats,
@@ -128,6 +129,8 @@ def main(argv: list[str] | None = None) -> None:
         # CLI 手动扫描只刷数据。全系统只推荐，不下单。
         if args.mode == "smc":
             run_smc(config, signal_config, top_n=args.top, symbols_override=args.symbols)
+        elif args.mode == "macd":
+            run_macd(config, signal_config, top_n=args.top, symbols_override=args.symbols)
         else:
             run_e0v1e(config, signal_config, top_n=args.top, symbols_override=args.symbols)
 
