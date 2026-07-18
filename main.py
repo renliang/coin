@@ -304,6 +304,76 @@ def run_smc(
     return signals
 
 
+def run_macd(
+    config: dict,
+    signal_config: SignalConfig,
+    top_n: int | None = None,
+    symbols_override: list[str] | None = None,
+) -> list[TradeSignal]:
+    """MACD 日线做多选币：零轴上金叉 + 站上 SMA20 + 放量。纯多头，受 BTC 门约束。"""
+    from scanner.macd_detector import DEFAULT_CFG, detect_macd
+
+    m_cfg = {**DEFAULT_CFG, **(config.get("macd") or {})}
+    top_n = top_n or m_cfg.get("top_n") or config.get("top_n", 20)
+    signal_config = replace(
+        signal_config,
+        min_score=m_cfg.get("min_score", 0.0),
+        hold_days=int(m_cfg.get("hold_days", 7)),
+    )
+
+    gate = _fetch_btc_gate(config)
+    if gate.allow in ("short", "none"):
+        print("[macd] BTC 全局保护触发（禁多），本轮不产出多头信号。")
+        return []
+
+    symbols = _resolve_symbols(symbols_override)
+    if not symbols:
+        print("没有找到交易对。")
+        return []
+
+    timeframe = m_cfg.get("timeframe", "1d")
+    scan_bars = int(m_cfg.get("scan_bars", 400))
+    print(f"[2/3] 拉取 {timeframe} K线（{len(symbols)}个交易对，{scan_bars}根）...")
+    klines = fetch_klines_batch(symbols, timeframe=timeframe, limit=scan_bars, delay=0.5)
+    print(f"       成功获取 {len(klines)} 个交易对的K线")
+
+    print("[3/3] MACD 金叉检测中...")
+    matches = []
+    for symbol, df in klines.items():
+        res = detect_macd(df, cfg=m_cfg, direction=gate.allow)
+        if not res.matched:
+            continue
+        matches.append({
+            "symbol": symbol,
+            "price": float(df["close"].iloc[-1]),
+            "drop_pct": 0,
+            "volume_ratio": 0,
+            "window_days": 0,
+            "score": res.score,
+            "signal_type": res.signal_type,
+            "mode": "macd",
+            "atr": calculate_atr(df, period=signal_config.atr_period),
+            "preset_entry": res.entry_price,
+            "preset_sl": res.stop_loss_price,
+            "preset_tp": res.take_profit_price,
+            "score_breakdown": res.breakdown,
+        })
+    print(f"       MACD 命中 {len(matches)} 个")
+    if not matches:
+        print("\n未找到符合 MACD 条件的币种。")
+        return []
+
+    ranked = rank_results(matches, top_n=top_n)
+    signals = generate_signals(ranked, signal_config, klines_map=klines)
+    print(f"[信号] 评分≥{signal_config.min_score} 过滤: {len(ranked)} -> {len(signals)} 个")
+    if not signals:
+        print("\n没有达到信号门槛的币种。")
+        return []
+
+    _output_signals(signals, "macd", signal_config)
+    return signals
+
+
 def show_tracking():
     """显示所有跟踪中的币种"""
     tracked = get_tracked_symbols()
