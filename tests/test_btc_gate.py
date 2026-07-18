@@ -68,3 +68,26 @@ def test_precompute_warmup_is_both():
     df = _btc_df([50000.0] * 100)
     allow_series = precompute_btc_allow(df)
     assert (allow_series.iloc[:49] == "both").all()
+
+
+def test_long_margin_blocks_barely_above_ema():
+    """BTC 仅微微高于 EMA(+0.5%)时，加 1% 做多边际应禁多（贴着 EMA 的弱势上方不放多）。"""
+    closes = [50000.0] * 99 + [50250.0]        # 末根 +0.5%，在 1% 边际之内
+    df = _btc_df(closes)
+    assert btc_gate(df).allow == "both"        # 无边际(默认0)：贴着上方也放行
+    res = btc_gate(df, cfg={"long_margin": 0.01})
+    assert res.allow == "short"                # 加 1% 边际：+0.5% 不够 → 禁多
+
+
+def test_long_margin_allows_when_clearly_above():
+    """BTC 明显高于 EMA(+3%)时，即便有 1% 边际也放行做多。"""
+    closes = [50000.0] * 99 + [51500.0]        # 末根 +3%
+    res = btc_gate(_btc_df(closes), cfg={"long_margin": 0.01})
+    assert res.allow == "both"
+
+
+def test_long_margin_precompute_matches_pointwise():
+    closes = [50000.0] * 99 + [50250.0]
+    df = _btc_df(closes)
+    allow_series = precompute_btc_allow(df, cfg={"long_margin": 0.01})
+    assert allow_series.iloc[-1] == btc_gate(df, cfg={"long_margin": 0.01}).allow == "short"

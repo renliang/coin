@@ -43,6 +43,7 @@ btc_gate:
   ema_period: 50           # BTC(4h) < EMA50 → 禁多
   drop_lookback: 12        # 近 12 根(48h)
   drop_pct: 0.06           # 累跌 ≥6% 急跌禁多；EMA 上方急涨 ≥6% 禁空
+  long_margin: 0.01        # 2026-07-18: BTC 需高于 EMA50 ≥1% 才放多，挡"贴着EMA弱势上方"逆风做多
 
 proxy:
   https: "http://127.0.0.1:7897"

@@ -4,7 +4,9 @@
 用 BTC 的状态决定整个扫描允许的方向。
 
 规则（默认值可由 config.btc_gate 覆盖）：
-  - BTC close < EMA(ema_period)        → 禁多（只允许空）
+  - BTC close < EMA(ema_period) × (1 + long_margin) → 禁多（只允许空）
+    （long_margin=0 即贴着 EMA 上方就放多；>0 则要求 BTC 高出 EMA 一定
+     幅度才放多，挡掉"弱势上方"逆风做多）
   - BTC 近 drop_lookback 根累计跌幅 ≤ -drop_pct → 急跌，禁多
   - BTC close > EMA 且近端急涨 ≥ +drop_pct     → 急涨，禁空
 两者都触发时 allow="none"。
@@ -21,6 +23,7 @@ DEFAULT_CFG = {
     "ema_period": 50,
     "drop_lookback": 12,   # 4h×12=48h
     "drop_pct": 0.06,
+    "long_margin": 0.0,    # BTC 需高于 EMA 此比例才放多（0=贴着即放行）
 }
 
 
@@ -45,10 +48,11 @@ def btc_gate(btc_df: pd.DataFrame | None, cfg: dict | None = None) -> BTCGateRes
     change = (last - ref) / ref
 
     bearish = last < ema_val
+    below_long_min = last < ema_val * (1 + c["long_margin"])   # 未达做多安全边际
     crashing = change <= -c["drop_pct"]
     pumping = change >= c["drop_pct"]
 
-    block_long = bearish or crashing
+    block_long = below_long_min or crashing
     block_short = (not bearish) and pumping
 
     if block_long and block_short:
@@ -62,8 +66,10 @@ def btc_gate(btc_df: pd.DataFrame | None, cfg: dict | None = None) -> BTCGateRes
     return BTCGateResult(allow=allow, detail={
         "btc_close": round(last, 2),
         "btc_ema": round(ema_val, 2),
+        "long_min": round(ema_val * (1 + c["long_margin"]), 2),
         "recent_change": round(change, 4),
         "bearish": bearish,
+        "below_long_min": below_long_min,
         "crashing": crashing,
         "pumping": pumping,
     })
@@ -77,9 +83,10 @@ def precompute_btc_allow(btc_df: pd.DataFrame, cfg: dict | None = None) -> pd.Se
     change = close.pct_change(periods=c["drop_lookback"])
 
     bearish = close < ema_s
+    below_long_min = close < ema_s * (1 + c["long_margin"])
     crashing = change <= -c["drop_pct"]
     pumping = change >= c["drop_pct"]
-    block_long = bearish | crashing
+    block_long = below_long_min | crashing
     block_short = (~bearish) & pumping
 
     allow = pd.Series("both", index=btc_df.index)
