@@ -31,7 +31,7 @@ smc:
   structure_lookback: 60   # BOS/CHoCH 确认距今不超过 N 根(4h)
   rr: 2.0
   sl_buffer: 0.005
-  min_score: 0.80         # 2026-07-18 回测: 仅 score≥0.80 那 20% 信号胜率 84%/盈亏比11；<0.80 期望值平庸、止损偏多
+  min_score: 0.5          # 2026-07-18 复盘: smc edge 在做空，做空各评分档均 ~87%（评分无区分度），门槛不宜高以免误伤；做多是弱侧(56.8%)靠 btc_gate 挡逆风
   top_n: 20
   hold_days: 7
   scan_bars: 720           # 4h × 720 ≈ 120 天
