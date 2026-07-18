@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from scanner.indicators import cci, cti, ema, rsi, sma, stoch_fastk
+from scanner.indicators import cci, cti, ema, macd, rsi, sma, stoch_fastk
 
 
 def test_sma_basic():
@@ -62,3 +62,20 @@ def test_cci_direction():
 def test_ema_converges():
     s = pd.Series([10.0] * 50)
     assert abs(ema(s, 10).iloc[-1] - 10.0) < 1e-9
+
+
+def test_macd_golden_cross_above_zero():
+    # 先跌后强升：制造 dif 上穿 dea 且 dif>0 的金叉
+    closes = pd.Series([100.0]*30 + list(range(100, 140)))
+    dif, dea, hist = macd(closes, fast=12, slow=26, signal=9)
+    # 末端上升趋势：dif 应 > dea（金叉后）且 > 0（零轴上）
+    assert dif.iloc[-1] > dea.iloc[-1]
+    assert dif.iloc[-1] > 0
+    # hist = dif - dea 一致性
+    assert abs(hist.iloc[-1] - (dif.iloc[-1] - dea.iloc[-1])) < 1e-9
+
+
+def test_macd_length_matches_input():
+    closes = pd.Series(range(1, 101), dtype=float)
+    dif, dea, hist = macd(closes)
+    assert len(dif) == len(dea) == len(hist) == 100

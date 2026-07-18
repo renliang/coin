@@ -75,3 +75,13 @@ def cci(
 def ema(series: pd.Series, period: int) -> pd.Series:
     """指数移动平均。"""
     return series.ewm(span=period, adjust=False).mean()
+
+
+def macd(
+    series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9
+) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """MACD（DIF/DEA/柱）。dif=EMA(fast)-EMA(slow)，dea=EMA(dif,signal)，hist=dif-dea。"""
+    dif = ema(series, fast) - ema(series, slow)
+    dea = ema(dif, signal)
+    hist = dif - dea
+    return dif, dea, hist
