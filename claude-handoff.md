@@ -43,7 +43,8 @@
 - **扫描模式**:`fib`(斐波那契,**当前主跑**)、`divergence`(MACD 背离,次要)、`accumulation`(已下线)。
 - **数据流**:`config.yaml → load_config() → 拉币安K线 → 检测/评分 → 排名 → 生成信号 → 下单 + 存SQLite/results/`。
 - **运行方式**:CLI。`.venv/bin/python main.py backtest --mode fib --days 180`(回测);`main.py serve`(常驻:定时扫描+自动下单+订单监控)。
-- **部署**:生产服务器 Docker。`ubuntu@101.32.221.117`(SSH key `~/.ssh/renliang.pem`)。容器 `coin-worker`(`python main.py serve`)和 `coin-quant`(API:8000)。容器工作目录 `/app`。**注意:服务器 `/home/ubuntu/coin` 不是 git 仓库**。
+- **部署**:生产服务器 Docker。`ubuntu@140.143.168.131`(北京轻量云 Docker CE-MmUT,2核8GB;SSH key `~/.ssh/windows.pem`)。容器 `coin-worker`(`python main.py serve`,容器内 Python 3.11、无 .venv,直接 `python`)。容器工作目录 `/app`。**注意:服务器 `/home/ubuntu/coin` 不是 git 仓库**。
+  - ⚠️ 旧香港实例 `101.32.221.117`(Docker CE-9gQR)已到期「待回收/3天后自动销毁」,SSH 端口通但握手即断(VM 挂起),**不要再连这台**。密钥也从旧的 `renliang.pem` 换成了 `~/.ssh/windows.pem`。
 - **关键约定**:中国本地访问币安需代理(ccxt 会读环境变量 `https_proxy`/`http_proxy`,本会话实测本地可直接拉到 509 个合约)。
 
 ---

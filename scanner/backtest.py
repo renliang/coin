@@ -163,7 +163,7 @@ def _build_btc_allow(
 def _run_e0v1e_backtest(
     klines: dict[str, pd.DataFrame], config: dict,
 ) -> list[BacktestHit]:
-    from scanner.e0v1e_detector import DEFAULT_CFG, compute_e0v1e_indicators, entry_mask
+    from scanner.e0v1e_detector import DEFAULT_CFG, compute_e0v1e_indicators, entry_mask, _sort_score
 
     e_cfg = {**DEFAULT_CFG, **(config.get("e0v1e") or {})}
     horizons = e0v1e_horizons(e_cfg.get("timeframe", "1h"))
@@ -204,10 +204,11 @@ def _run_e0v1e_backtest(
                 fastk[i + 1:], cci_arr[i + 1:], entry, e_cfg,
             )
             tag = "buy_1" if buy_1.iloc[i] else "buy_new"
+            score, _ = _sort_score(ind.iloc[i], tag, e_cfg)   # 与扫描一致的超卖深度排序分
             hits.append(BacktestHit(
                 symbol=symbol,
                 detect_date=str(pd.Timestamp(ts[i])),
-                score=0.5,
+                score=score,
                 signal_type=tag,
                 mode=MODE_E0V1E,
                 exit_reason=sim.exit_reason,
@@ -246,6 +247,10 @@ def _run_smc_backtest(
     min_sl_dist = float(s_cfg["min_sl_dist"])
     max_hold = int(s_cfg.get("max_hold_bars", 42))      # 4h×42=7天
     dedup_gap = int(s_cfg.get("dedup_gap", 12))
+    choch_score = float(s_cfg["choch_score"])
+    bos_score = float(s_cfg["bos_score"])
+    ob_score = float(s_cfg["ob_score"])
+    fvg_bonus = float(s_cfg["fvg_bonus"])
 
     btc_allow = _build_btc_allow(klines, gate_cfg) if gate_enabled else None
 
@@ -263,6 +268,7 @@ def _run_smc_backtest(
             shl = smc.swing_highs_lows(ohlc, swing_length=swing_length)
             bc = smc.bos_choch(ohlc, shl)
             obs = smc.ob(ohlc, shl)
+            fvgs = smc.fvg(ohlc)
         except Exception:
             continue
 
@@ -277,6 +283,15 @@ def _run_smc_backtest(
         if not events:
             continue
         events.sort()
+
+        # FVG 行（形成 index, 方向, 上沿, 下沿）——供评分的 FVG 叠加判定
+        fvg_rows: list[tuple[int, int, float, float]] = []
+        for fidx in fvgs.index:
+            fv = fvgs["FVG"].iloc[fidx]
+            if pd.notna(fv):
+                fvg_rows.append((int(fidx), int(fv),
+                                 float(fvgs["Top"].iloc[fidx]),
+                                 float(fvgs["Bottom"].iloc[fidx])))
 
         # 候选入场：每个 OB「从区外首次回踩进入区间」的 bar（自行检测，
         # 不用 MitigatedIndex——那是击穿失效时刻）。
@@ -307,12 +322,12 @@ def _run_smc_backtest(
             confirmed = [e for e in events if e[0] <= i and i - e[0] <= lookback and e[1] == direction]
             if not confirmed:
                 continue
-            kind = confirmed[-1][2]
-            candidates.append((i, direction, ob_top, ob_bottom, kind))
+            broken_i, _colidx, kind = confirmed[-1]
+            candidates.append((i, direction, ob_top, ob_bottom, kind, i - broken_i))
         candidates.sort()
 
         last_hit = -dedup_gap
-        for i, direction, ob_top, ob_bottom, kind in candidates:
+        for i, direction, ob_top, ob_bottom, kind, struct_age in candidates:
             if i - last_hit < dedup_gap:
                 continue
             if btc_allow is not None:
@@ -338,6 +353,25 @@ def _run_smc_backtest(
             if abs(sl - entry) / entry < min_sl_dist:   # 薄止损信号过滤（与扫描一致）
                 continue
             last_hit = i
+
+            # FVG 叠加：i 之前形成、同向、未回补(==0)或本根触及(==i)、与 OB 区间重叠
+            has_fvg = False
+            for fidx, fdir, f_top, f_bottom in fvg_rows:
+                if fidx > i or fdir != direction:
+                    continue
+                mit = fvgs["MitigatedIndex"].iloc[fidx]
+                mit = 0 if pd.isna(mit) else int(mit)
+                if mit not in (0, i):
+                    continue
+                if f_bottom <= ob_top and f_top >= ob_bottom:
+                    has_fvg = True
+                    break
+            # 与 smc_detector._sort 一致的真实评分：结构分 × 新鲜度 + OB + FVG
+            kind_score = choch_score if kind == "CHOCH" else bos_score
+            freshness = max(0.0, 1.0 - struct_age / max(1, lookback))
+            score = min(1.0, kind_score * (0.5 + 0.5 * freshness)
+                        + ob_score + (fvg_bonus if has_fvg else 0.0))
+
             sim = simulate_bracket_exit(
                 highs[i + 1:], lows[i + 1:], closes[i + 1:],
                 entry_price=entry,
@@ -349,7 +383,7 @@ def _run_smc_backtest(
             hits.append(BacktestHit(
                 symbol=symbol,
                 detect_date=str(pd.Timestamp(ts[i])),
-                score=0.5,
+                score=round(score, 4),
                 signal_type=sig_type,
                 mode=MODE_SMC,
                 exit_reason=sim.exit_reason,

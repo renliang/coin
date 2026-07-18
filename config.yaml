@@ -31,7 +31,7 @@ smc:
   structure_lookback: 60   # BOS/CHoCH 确认距今不超过 N 根(4h)
   rr: 2.0
   sl_buffer: 0.005
-  min_score: 0.5
+  min_score: 0.80         # 2026-07-18 回测: 仅 score≥0.80 那 20% 信号胜率 84%/盈亏比11；<0.80 期望值平庸、止损偏多
   top_n: 20
   hold_days: 7
   scan_bars: 720           # 4h × 720 ≈ 120 天
