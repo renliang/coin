@@ -133,12 +133,17 @@ def _klines(closes: list[float], vols: list[float]) -> pd.DataFrame:
 
 
 def _dip_then_rebound():
-    """横盘→下跌→强反弹：制造干净的“零轴上刚金叉 + 站上SMA20 + 放量”。
-    金叉只在反弹初期某一根成立（fresh cross），故用 entry_mask 程序化定位。"""
-    closes = [100.0]*20 + list(np.linspace(100, 88, 12)) + list(np.linspace(88, 125, 20))
+    """上涨→浅回调→再上放量：制造干净的“零轴上刚金叉 + 站上SMA20 + 放量”。
+    深跌后回升会在零轴【下】金叉（dif<0），不满足零轴上；故用浅回调保持 dif>0。"""
+    closes = (
+        [100.0]*10
+        + list(np.linspace(100, 135, 30))
+        + list(np.linspace(135, 128, 7))
+        + list(np.linspace(128, 150, 15))
+    )
     n = len(closes)
     vols = [1.0]*n
-    for k in range(32, n):          # 反弹段放量 3×
+    for k in range(47, n):
         vols[k] = 3.0
     return _klines(closes, vols)
 
