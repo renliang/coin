@@ -4,6 +4,7 @@ import pytest
 
 from scanner.backtest import (
     MODE_E0V1E,
+    MODE_MACD,
     MODE_SMC,
     VALID_MODES,
     BacktestHit,
@@ -12,6 +13,7 @@ from scanner.backtest import (
     run_backtest,
     simulate_bracket_exit,
     simulate_e0v1e_exit,
+    simulate_macd_exit,
     split_hits_by_median_date,
 )
 from scanner.e0v1e_detector import DEFAULT_CFG
@@ -201,7 +203,7 @@ def test_run_backtest_smc_smoke():
 def test_run_backtest_invalid_mode():
     with pytest.raises(ValueError):
         run_backtest({}, {}, mode="fib")
-    assert VALID_MODES == ("e0v1e", "smc")
+    assert VALID_MODES == ("e0v1e", "smc", "macd")
 
 
 # ─── 统计 ────────────────────────────────────────────────────────────────
@@ -236,3 +238,58 @@ def test_split_hits_by_median_date():
     hits = [_hit(0.01, date=f"2026-01-0{i}") for i in range(1, 5)]
     early, late = split_hits_by_median_date(hits)
     assert len(early) == 2 and len(late) == 2
+
+
+# ─── macd 回测 ───────────────────────────────────────────────────────────
+
+def _macd_klines():
+    # 上涨→浅回调→再上放量(零轴上金叉命中)→回落跌破SMA(触发 sma_break 出场)
+    closes = (
+        [100.0]*10
+        + list(np.linspace(100, 135, 30))
+        + list(np.linspace(135, 128, 7))
+        + list(np.linspace(128, 150, 15))
+        + list(np.linspace(150, 120, 15))
+    )
+    n = len(closes)
+    vols = [1.0]*n
+    for k in range(47, 62):
+        vols[k] = 3.0
+    s = pd.Series(closes, dtype=float)
+    return pd.DataFrame({
+        "timestamp": pd.date_range("2026-01-01", periods=n, freq="1D"),
+        "open": s, "high": s*1.01, "low": s*0.99, "close": s, "volume": pd.Series(vols),
+    })
+
+
+def test_simulate_macd_exit_sma_break():
+    # 入场后价格跌破 SMA20 → 次日开盘出场
+    closes = np.array([100.0, 101.0, 95.0, 96.0])
+    sma20 = np.array([98.0, 98.0, 98.0, 98.0])
+    opens = np.array([100.0, 101.0, 95.0, 94.0])
+    sim = simulate_macd_exit(closes, sma20, opens, entry_price=100.0, max_hold_bars=10)
+    assert sim.exit_reason == "sma_break"
+    assert sim.exit_price == 94.0            # closes[2]<sma → 次日 opens[3]
+
+
+def test_run_backtest_macd_smoke():
+    klines = {"AAA/USDT": _macd_klines()}
+    hits = run_backtest(klines, {"btc_gate": {"enabled": False}}, mode=MODE_MACD)
+    assert len(hits) >= 1                      # 构造数据应至少 1 次命中
+    assert all(h.mode == MODE_MACD for h in hits)
+    assert all(h.signal_type == "MACD金叉" for h in hits)
+    assert any(h.exit_reason == "sma_break" for h in hits)   # 回落跌破SMA → 生死线出场
+
+
+def test_run_backtest_macd_btc_gate_blocks_long():
+    # BTC<EMA → 禁多，macd(纯多)应 0 命中
+    btc_bear = pd.DataFrame({
+        "timestamp": pd.date_range("2026-01-01", periods=60, freq="1D"),
+        "open":[50000.0]*40+list(np.linspace(50000,46000,20)),
+        "high":[50500.0]*60, "low":[49500.0]*60,
+        "close":[50000.0]*40+list(np.linspace(50000,46000,20)),
+        "volume":[1.0]*60,
+    })
+    klines = {"BTC/USDT": btc_bear, "AAA/USDT": _macd_klines()}
+    hits = run_backtest(klines, {"btc_gate": {"enabled": True}}, mode=MODE_MACD)
+    assert all(h.symbol != "AAA/USDT" for h in hits) or hits == []

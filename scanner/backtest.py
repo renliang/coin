@@ -14,7 +14,8 @@ from tabulate import tabulate
 
 MODE_E0V1E = "e0v1e"
 MODE_SMC = "smc"
-VALID_MODES = (MODE_E0V1E, MODE_SMC)
+MODE_MACD = "macd"
+VALID_MODES = (MODE_E0V1E, MODE_SMC, MODE_MACD)
 
 # 固定持有期对照（单位：bar 数 → 标签），按模式的时间框架换算
 TF_BARS_PER_HOUR = {"5m": 12, "15m": 4, "30m": 2, "1h": 1}
@@ -27,6 +28,7 @@ def e0v1e_horizons(timeframe: str) -> dict[str, int]:
 
 
 SMC_HORIZONS = {"1d": 6, "3d": 18, "7d": 42}         # 4h bar
+MACD_HORIZONS = {"3d": 3, "7d": 7, "14d": 14}        # 日线 bar
 
 
 @dataclass
@@ -397,6 +399,84 @@ def _run_smc_backtest(
 
 # ─── 顶层入口 ────────────────────────────────────────────────────────────
 
+# ─── macd 回测（向量化入场 + SMA20 生死线出场） ─────────────────────────────
+
+def simulate_macd_exit(
+    closes: np.ndarray, sma20: np.ndarray, opens: np.ndarray,
+    entry_price: float, max_hold_bars: int,
+) -> ExitSim:
+    """做多 SMA20 生死线出场：收盘跌破 SMA20 → 次日开盘出场；超时按末根收盘。
+    入参均为入场 bar 之后（i+1 起）的前向切片。"""
+    n = min(len(closes), len(sma20), len(opens), max_hold_bars)
+    if n == 0:
+        return ExitSim(0, entry_price, "no_data", 0.0)
+    for k in range(n):
+        if closes[k] < sma20[k]:
+            if k + 1 < len(opens):
+                px, idx = float(opens[k + 1]), k + 2
+            else:
+                px, idx = float(closes[k]), k + 1
+            return ExitSim(idx, px, "sma_break", (px - entry_price) / entry_price)
+    px = float(closes[n - 1])
+    return ExitSim(n, px, "time", (px - entry_price) / entry_price)
+
+
+def _run_macd_backtest(
+    klines: dict[str, pd.DataFrame], config: dict,
+) -> list[BacktestHit]:
+    from scanner.macd_detector import (
+        DEFAULT_CFG, MIN_BARS, SIGNAL_TYPE_LONG,
+        compute_macd_indicators, entry_mask, _macd_score,
+    )
+
+    m_cfg = {**DEFAULT_CFG, **(config.get("macd") or {})}
+    gate_cfg = config.get("btc_gate") or {}
+    gate_enabled = gate_cfg.get("enabled", True)
+    cooldown = int(m_cfg.get("cooldown_bars", 5))
+    max_hold = int(m_cfg.get("max_hold_bars", 60))
+
+    btc_allow = _build_btc_allow(klines, gate_cfg) if gate_enabled else None
+
+    hits: list[BacktestHit] = []
+    for symbol, df in klines.items():
+        if len(df) < MIN_BARS + 1:
+            continue
+        ind = compute_macd_indicators(df, m_cfg)
+        mask = entry_mask(ind, m_cfg).values
+        closes = ind["close"].values.astype(float)
+        opens = ind["open"].values.astype(float)
+        sma20 = ind["sma20"].values.astype(float)
+        ts = pd.to_datetime(ind["timestamp"]).values
+        n = len(ind)
+
+        last_entry = -cooldown
+        for i in np.flatnonzero(mask):
+            if i - last_entry < cooldown or i >= n - 1:
+                continue
+            if btc_allow is not None:
+                pos = btc_allow.index.searchsorted(ts[i], side="right") - 1
+                if pos >= 0 and btc_allow.iloc[pos] in ("short", "none"):
+                    continue
+            last_entry = i
+            entry = closes[i]
+            sim = simulate_macd_exit(
+                closes[i + 1:], sma20[i + 1:], opens[i + 1:], entry, max_hold,
+            )
+            score, _ = _macd_score(ind.iloc[i], m_cfg)
+            hits.append(BacktestHit(
+                symbol=symbol,
+                detect_date=str(pd.Timestamp(ts[i])),
+                score=score,
+                signal_type=SIGNAL_TYPE_LONG,
+                mode=MODE_MACD,
+                exit_reason=sim.exit_reason,
+                exit_return=sim.return_pct if sim.exit_reason != "no_data" else None,
+                bars_held=sim.exit_idx,
+                returns=_fixed_horizon_returns(closes, i, MACD_HORIZONS),
+            ))
+    return hits
+
+
 def run_backtest(
     klines: dict[str, pd.DataFrame],
     config: dict,
@@ -406,6 +486,8 @@ def run_backtest(
         return _run_e0v1e_backtest(klines, config)
     if mode == MODE_SMC:
         return _run_smc_backtest(klines, config)
+    if mode == MODE_MACD:
+        return _run_macd_backtest(klines, config)
     raise ValueError(f"unknown backtest mode: {mode}; valid={VALID_MODES}")
 
 
