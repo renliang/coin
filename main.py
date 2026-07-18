@@ -539,7 +539,7 @@ def run_serve(
 
     def _scan_all_modes() -> None:
         """跑 e0v1e + smc 两个模式扫描，结果入库供晨报展示。只推荐，不下单。"""
-        for name, fn in (("e0v1e", run_e0v1e), ("smc", run_smc)):
+        for name, fn in (("e0v1e", run_e0v1e), ("smc", run_smc), ("macd", run_macd)):
             try:
                 fn(config, signal_config)
             except Exception as e:
@@ -595,6 +595,14 @@ def run_serve(
         _push_dingtalk_safe()
         logger.info("=== 定时扫描结束 ===")
 
+    def macd_scan():
+        logger.info("=== macd 日线扫描开始 ===")
+        try:
+            run_macd(config, signal_config)
+        except Exception as e:
+            logger.error("macd 扫描异常: %s", e)
+        logger.info("=== macd 日线扫描结束 ===")
+
     scheduler.add_job(startup_scan, "date",
                       run_date=datetime.now() + timedelta(seconds=10),
                       id="startup_scan")
@@ -604,9 +612,12 @@ def run_serve(
     scheduler.add_job(smc_digest_scan, "cron",
                       hour=schedule_config.scan_cron_hours, minute=minute,
                       id="smc_digest_scan")
-    logger.info("定时扫描已注册: 启动后10秒双模式扫一次; e0v1e 每小时(%s)第 %d 分; smc+晨报+钉钉每 4h (%s) 第 %d 分",
+    scheduler.add_job(macd_scan, "cron",
+                      hour="8", minute=minute,
+                      id="macd_scan")
+    logger.info("定时扫描已注册: 启动后10秒三模式扫一次; e0v1e 每小时(%s)第 %d 分; smc+晨报+钉钉每 4h (%s) 第 %d 分; macd 每天 08:%02d",
                 schedule_config.e0v1e_cron_hours, minute,
-                schedule_config.scan_cron_hours, minute)
+                schedule_config.scan_cron_hours, minute, minute)
 
     def scheduled_lifecycle():
         try:
